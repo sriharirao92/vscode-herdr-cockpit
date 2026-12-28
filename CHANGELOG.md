@@ -3,6 +3,13 @@
 Herdr Cockpit (the editor extension) and its Herdr plugin (`plugin/`) are released together from this repository.
 Versions up to 0.1.2 were published as **Herdr Hub** (`sriharirao.herdr-hub`).
 
+## Unreleased
+
+- **New Space on a git worktree works with Herdr 0.9.5**, which refuses a request naming both the space and its folder. Thanks @rafaelferreira-provi (#9, #10).
+- **Windows: Cockpit connects to Herdr** through its named pipe, and looks for the socket under `%APPDATA%\herdr`. Connection only so far: the Herdr plugin and the rest of the features aren't verified on Windows. Thanks @doha-230 (#5) and @carlosvioletachacon (#14).
+- Windows: `herdr.exe` on PATH is recognised, instead of being reported as not installed.
+- Build tools updated for security advisories (nothing of them ships in the extension).
+
 ## 0.2.6 (2026-10-19)
 
 - **A tab whose pane is taken over stays live.** Herdr lets one client control a pane. When another one takes it (a Cockpit window in another editor, `herdr attach`), the tab used to end with "the stream ended (terminal attach taken over)". Now it keeps showing the pane, read-only, with a note on its bottom row saying who has it ("Kiro is using this pane · type here to take it back"). The first key you press takes control back, without sending that key. Selecting and copying still work.

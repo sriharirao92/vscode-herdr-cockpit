@@ -23,10 +23,11 @@ export function resolveBinary(override?: string): string {
   return findTool('herdr');
 }
 
-/** The binary exists (an absolute path that is there, or a bare name found on PATH). */
-export function binaryFound(bin: string): boolean {
+/** The binary exists (an absolute path that is there, or a bare name found on PATH; on Windows also as `.exe`). */
+export function binaryFound(bin: string, platform: NodeJS.Platform = process.platform): boolean {
   if (path.isAbsolute(bin)) return fs.existsSync(bin);
-  return (process.env.PATH ?? '').split(path.delimiter).some((d) => d && fs.existsSync(path.join(d, bin)));
+  const names = platform === 'win32' ? [bin, `${bin}.exe`] : [bin];
+  return (process.env.PATH ?? '').split(path.delimiter).some((d) => d && names.some((n) => fs.existsSync(path.join(d, n))));
 }
 
 /** `<anything>/sessions/<name>/herdr.sock` is named session <name>'s socket. */

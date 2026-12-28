@@ -102,8 +102,8 @@ export class HerdrActions {
     return { workspace: r.workspace, tab: r.tab, pane: r.root_pane };
   }
 
-  /** New space on a new git worktree of the repo at `cwd` (or of `workspace_id`'s repo). */
-  async createWorktreeSpace(params: WorktreeCreateParams): Promise<Created & { workspace: WorkspaceInfo; worktree: WorktreeInfo }> {
+  /** New space on a new git worktree of `workspace_id`'s repo, or of the repo at `cwd`: Herdr 0.9.5 refuses both together. */
+  async createWorktreeSpace(params: WorktreeCreateParams & ({ cwd?: never } | { workspace_id?: never })): Promise<Created & { workspace: WorkspaceInfo; worktree: WorktreeInfo }> {
     const r = await this.client.request<WorktreeCreatedResult>('worktree.create', { focus: false, ...params }, 30_000);
     return { workspace: r.workspace, tab: r.tab, pane: r.root_pane, worktree: r.worktree };
   }
