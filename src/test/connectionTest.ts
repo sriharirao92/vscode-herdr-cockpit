@@ -58,6 +58,12 @@ const killStarted = () => {
   const savedPath = process.env.PATH;
   process.env.PATH = `${dir}${path.delimiter}${savedPath}`;
   assert.strictEqual(binaryFound('herdr'), true, 'bare name found on PATH');
+  const winDir = path.join(dir, 'win');
+  fs.mkdirSync(winDir);
+  fs.writeFileSync(path.join(winDir, 'herdr.exe'), '');
+  process.env.PATH = winDir;
+  assert.strictEqual(binaryFound('herdr', 'win32'), true, 'herdr.exe found on Windows');
+  assert.strictEqual(binaryFound('herdr', 'linux'), false, 'only on Windows');
   process.env.PATH = savedPath;
   console.log('✓ binary lookup');
 

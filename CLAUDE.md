@@ -74,6 +74,7 @@ points the store README's images at GitHub, so they show on the Marketplace and 
 
 ## Herdr API facts used (from herdr.dev/docs/socket-api)
 - Socket: `~/.config/herdr/herdr.sock`; named sessions use `~/.config/herdr/sessions/<name>/herdr.sock`.
+- Windows (PR #5, issue #14): the API is a named pipe, `\\.\pipe\` + the full logical socket path (`%APPDATA%\herdr\herdr.sock`; Herdr's `src/ipc.rs`, `GenericNamespaced`), and the file at that path is only a marker, so connecting to it gives ENOTSOCK. `transportPath()` converts at `net.createConnection`; everything else (CLI env, existence checks) keeps the logical path. CI's `windows-connection` job runs `transportTest` on Windows; the rest of the extension is unverified there.
 - Requests look like `{"id","method","params"}\n`. Responses look like `{"id","result"}` or `{"id","error":{code,message}}`.
 - Methods used: `session.snapshot`, `events.subscribe`, `workspace.focus {workspace_id}`, `agent.focus {target}`.
 - `agent.focus` params are `{target}` (confirmed in the schema). The call is best-effort and errors are swallowed.
@@ -102,6 +103,7 @@ points the store README's images at GitHub, so they show on the Marketplace and 
   - A pane just created isn't at its prompt yet: `agent.start` answers `agent_pane_busy`; `startAgent` retries for up to 15s.
   - `agent.start` can report success for an agent that isn't installed (tried `muse`).
   - `workspace.close` on a space with linked worktree spaces needs `close_group: true` (error `workspace_group_close_required`).
+  - `worktree.create` takes `workspace_id` **or** `cwd`; 0.9.5 answers `invalid_request` to both together (issue #9), so `createWorktreeSpace`'s type forbids it.
   - `worktree.create` puts checkouts in `~/.herdr/worktrees/<repo>/<branch>`; `worktree.remove {workspace_id}` closes the space and deletes the folder (refuses with uncommitted changes unless `force`).
 - **VS Code "+" (verified in VS Code 1.140's source):** a contributed profile is the default when `terminal.integrated.defaultProfile.<os>` equals its **title**; the setting is `restricted` (ignored in untrusted workspaces); profile terminals get their location from the clicked "+", so the provider must not set one; only user-created terminals use the default (extension-created ones don't). The hub window sets `defaultProfile.osx = "Herdr Shell"` at workspace scope once.
 - `pane.read` results have `revision: 0` on 0.9.1, so `activity.ts` detects output changes by comparing text. Each socket request takes ~100ms; activity polls run 6 at a time.
