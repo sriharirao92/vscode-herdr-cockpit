@@ -3,7 +3,7 @@
 Herdr Cockpit (the editor extension) and its Herdr plugin (`plugin/`) are released together from this repository.
 Versions up to 0.1.2 were published as **Herdr Hub** (`sriharirao.herdr-hub`).
 
-## Unreleased
+## 0.2.7 (2026-12-28)
 
 - **New Space on a git worktree works with Herdr 0.9.5**, which refuses a request naming both the space and its folder. Thanks @rafaelferreira-provi (#9, #10).
 - **Windows: Cockpit connects to Herdr** through its named pipe, and looks for the socket under `%APPDATA%\herdr`. Connection only so far: the Herdr plugin and the rest of the features aren't verified on Windows. Thanks @doha-230 (#5) and @carlosvioletachacon (#14).
