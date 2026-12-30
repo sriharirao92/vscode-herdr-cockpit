@@ -52,11 +52,11 @@ import { parseInput, Screen } from '../termScreen';
   tall.mouse({ x: 0, y: 0, release: false, motion: true }, 0);
   assert.strictEqual(tall.edge(), 'up', 'dragged onto the top row');
   tall.scrollSent('up', 1);
-  assert.strictEqual(await tall.write(view(9)), 1, 'the view moved one line');
+  assert.strictEqual((await tall.write(view(9))).moved, 1, 'the view moved one line');
   assert.deepStrictEqual(tall.rowsOf(), [0, 1, 2, 3, 4], 'the selection follows the pointer into the new row');
   tall.scrollSent('up', 3);
-  assert.strictEqual(await tall.write('\x1b[1;1Hnoise'), undefined, 'a frame that is not the scroll keeps it waiting');
-  assert.strictEqual(await tall.write(view(6)), 3);
+  assert.strictEqual((await tall.write('\x1b[1;1Hnoise')).moved, undefined, 'a frame that is not the scroll keeps it waiting');
+  assert.strictEqual((await tall.write(view(6))).moved, 3);
   assert.strictEqual(tall.mouse({ x: 0, y: 0, release: true, motion: false }, 0).copy, 'L6\nL7\nL8\nL9\nL10\nL11\nL12\nL1', 'rows that scrolled out of view are still copied');
   assert.ok(tall.paint([0]).includes('\x1b[0;7mL6'), 'the new top row is shown selected');
   tall.scrollSent('up', 3);
@@ -75,8 +75,8 @@ import { parseInput, Screen } from '../termScreen';
   pager.mouse({ x: 0, y: 0, release: false, motion: true }, 0);
   for (let top = 49; top >= 46; top--) {
     pager.scrollSent('up', 3);
-    assert.strictEqual(await pager.write(`\x1b[5;1H:${top}`), undefined, 'a spinner-like frame keeps it waiting');
-    assert.strictEqual(await pager.write(page(top)), 1, 'the program moved one line, the footer stayed');
+    assert.strictEqual((await pager.write(`\x1b[5;1H:${top}`)).moved, undefined, 'a spinner-like frame keeps it waiting');
+    assert.strictEqual((await pager.write(page(top))).moved, 1, 'the program moved one line, the footer stayed');
   }
   assert.strictEqual(pager.mouse({ x: 0, y: 0, release: true, motion: false }, 0).copy, 'P46\nP47\nP48\nP49\nP50\nP51\nP', 'the footer is not copied');
   console.log('✓ selection: dragging onto the top/bottom row scrolls, the selection keeps rows that scrolled away');

@@ -2,25 +2,30 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { HerdrClient, resolveSocketPath, Subscription, subscriptionsFor } from './herdrClient';
-import { AgentStatus, attachOrder, Model, normalize, Pane, Space } from './model';
+import { HerdrClient, herdrConfigDir, listSessions, resolveSocketPath, Subscription, subscriptionsFor } from './herdrClient';
+import { AgentStatus, attachOrder, Model, mostUrgent, normalize, Pane, Space } from './model';
 import type { PaneProcessInfoResult, SessionSnapshotResult } from './herdrTypes';
 import { HerdrPanel, PanelAction } from './panel';
 import { ActivityTarget, ActivityWatcher, describeProcess, isShellProcess, leaderProcess } from './activity';
-import { buildViewState, paneName, ViewConnection } from './viewState';
+import { attentionOrder, buildViewState, nameFromTitle, orderSpaces, paneName, paneTitle, ViewConnection } from './viewState';
+import { formatBytes, ResourceWatcher } from './resources';
+import { AgentNotes, shortTopic } from './agentNotes';
 import { agentLogo } from './agentLogos';
 import { gitInfo } from './gitInfo';
 import { isMounted, mountSpace, unmountSpace } from './folders';
-import { AttachTerminals, TerminalLocationSetting } from './terminals';
-import { TabAction } from './builtinTerminal';
+import { AttachTerminals, TerminalLocationSetting, TerminalLook } from './terminals';
+import { TabAction, WindowAction } from './builtinTerminal';
 import { findFileRefs } from './termLinks';
 import { backoffDelay, binaryFound, diagnose, Diagnosis, DownReason, herdrEnv, resolveBinary, serverStatus, sessionOfSocket, startServer } from './connection';
-import { claimant, editorCli, ensureHubWorkspace, hubDir, hubOpen, hubWorkspaceFile, HubStatus, isInsideRoots, legacyHubWorkspaceFile, OfferHubSetting, pruneClaims, readClaim, removeClaim, writeClaim, shouldOfferHub, LINK_VERSION, LinkRequest, parseLink, removeHubStatus, takePendingLink, writeEditorRecord, writeHubStatus, writePendingLink } from './hubFiles';
+import { claimant, claimNotice, editorCli, ensureHubWorkspace, hubDir, hubOpen, hubWorkspaceFile, HubStatus, isInsideRoots, legacyHubWorkspaceFile, OfferHubSetting, pruneClaims, pruneNotices, readClaim, removeClaim, writeClaim, shouldOfferHub, LINK_VERSION, LinkRequest, parseLink, removeHubStatus, takePendingLink, writeEditorRecord, writeHubStatus, writePendingLink } from './hubFiles';
 import { HERDR_PROTOCOL } from './herdrTypes';
-import { reviewChanges } from './review';
+import { openAll, repositoryAt, reviewChanges, reviewPlan, scopeTitle } from './review';
 import { showHelp } from './help';
 import { agentSlug, HerdrActions } from './herdrActions';
 import { closeInHerdr, ManageDeps, newSpace, newTab, rename } from './manage';
+import { answerAgent, messageAgent, quickFixProvider, sendToAgent, SendArg, TalkDeps } from './talk';
+import { ReviewNotes } from './reviewNotes';
+import { createTask, finishTask, newTask, pushBranch, pushPlan, TaskDeps } from './task';
 import { registerProfiles, SHELL_PROFILE_TITLE } from './profiles';
 import { codexBinary, codexLiveUsage, ProviderUsage, readUsage } from './usage';
 import { setUpClaudeUsage } from './usageSetup';
@@ -62,6 +67,7 @@ type Target = { spaceId?: string; paneId?: string };
 const PANEL_COMMANDS: Record<string, string> = {
   switch: 'herdr.switchSpace',
   pinSpace: 'herdr.pinSpace',
+  resources: 'herdr.showResources',
   unmountSpace: 'herdr.unmountSpace',
   attach: 'herdr.attach',
   review: 'herdr.reviewChanges',
@@ -94,26 +100,45 @@ export function activate(ctx: vscode.ExtensionContext) {
   const stateSince = new Map<string, { status?: AgentStatus; at: number }>();
   const showShells = () => cfg().get<boolean>('showShellPanes', true);
   const panel = new HerdrPanel(ctx.extensionUri, (a: PanelAction) => {
+    if (a.command === 'reply') return void vscode.commands.executeCommand('herdr.messageAgent', { paneId: a.paneId, text: a.text });
+    if (a.command === 'answer') return void vscode.commands.executeCommand('herdr.answerAgent', { paneId: a.paneId, key: a.key, expect: a.expect });
     const id = PANEL_COMMANDS[a.command];
     if (id) vscode.commands.executeCommand(id, { spaceId: a.spaceId, paneId: a.paneId } satisfies Target);
   });
   const activity = new ActivityWatcher(client);
+  const resources = new ResourceWatcher(client);
+  // What each agent was last asked, from its own session log: descriptions that follow the work.
+  const notes = new AgentNotes(os.homedir());
   const logoUri = (f: string) => vscode.Uri.joinPath(ctx.extensionUri, 'media', 'agent-logos', `${f}.svg`);
   /** The agent's logo as a tab / quick pick icon, or undefined when there's none. */
   const agentIcon = (kind?: string) => {
     const logo = agentLogo(kind);
     return !logo ? undefined : logo.mono ? { light: logoUri(`${logo.file}-light`), dark: logoUri(`${logo.file}-dark`) } : logoUri(logo.file);
   };
+  /** herdr.numberTabs: sidebar rows and terminal tabs carry the pane's number. */
+  const numbered = () => cfg().get<boolean>('numberTabs', true);
+  /** The agent's latest prompt, unless descriptions are set to the agent's own title. */
+  /** Whether the agents' session logs are read at all (the user's choice: `agentTitle` leaves them alone). */
+  const readsPrompts = () => cfg().get<string>('agentDescription', 'latestPrompt') === 'latestPrompt';
+  const noteOf = (paneId: string) => (readsPrompts() ? notes.get(paneId)?.prompt : undefined);
+  const tabOf = (pane: Pane) => model?.spaces.flatMap((s) => s.tabs).find((t) => t.id === pane.tabId);
+  /** A pane's name where a sentence mentions it: "3 Claude". */
+  const labelOf = (pane: Pane) => paneTitle(tabOf(pane), pane, { numbered: numbered() });
+  /** A pane's terminal tab: title ("3 Claude · add retries to the uploader") and icon (the agent's logo). */
+  const lookOf = (pane: Pane, startingAs?: string): TerminalLook => {
+    const kind = pane.isAgent ? pane.agentKind : startingAs;
+    const logo = agentLogo(kind);
+    const agent = pane.isAgent || !!startingAs;
+    return {
+      // Only an agent has a topic: Herdr keeps a pane's session id after its agent has exited.
+      name: paneTitle(tabOf(pane), pane, { numbered: numbered(), topic: pane.isAgent && cfg().get<boolean>('describeTabs', true) ? shortTopic(noteOf(pane.id)) : undefined }),
+      iconPath: agentIcon(kind) ?? new vscode.ThemeIcon(agent ? 'hubot' : 'terminal'),
+      icon: logo ? logo.file : agent ? 'agent' : 'shell',
+    };
+  };
   const terms = new AttachTerminals(
     () => cfg().get<TerminalLocationSetting>('terminalLocation', 'editor'),
-    (pane, startingAs) => {
-      const tab = model?.spaces.flatMap((s) => s.tabs).find((t) => t.id === pane.tabId);
-      const kind = pane.isAgent ? pane.agentKind : startingAs;
-      return {
-        name: paneName(tab, pane),
-        iconPath: agentIcon(kind) ?? new vscode.ThemeIcon(pane.isAgent ? 'hubot' : 'terminal'),
-      };
-    },
+    lookOf,
     () => scheduleRender(),
     {
       binary: () => resolveBinary(cfg().get<string>('binaryPath')),
@@ -125,6 +150,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       holder: (paneId, since) => claimant(readClaim(socketPath(), paneId), { scheme: vscode.env.uriScheme, pid: process.pid }, since),
       onTakenOver: (paneId, who, expected) => !expected && tookOver(paneId, who),
       request: (method, params, timeoutMs) => client.request(method, params, timeoutMs),
+      windowAction: (a) => windowAction(a),
     },
     (paneId) => void closedTabByUser(paneId).catch((e) => log.appendLine(`close in Herdr: ${e?.message ?? e}`)),
     (paneId, name) => void renamedTabByUser(paneId, name).catch((e) => log.appendLine(`rename in Herdr: ${e?.message ?? e}`)),
@@ -134,8 +160,6 @@ export function activate(ctx: vscode.ExtensionContext) {
   status.show();
 
   let model: Model | undefined;
-  /** Each pane's name at the last snapshot, to notice renames made in Herdr. */
-  const paneNames = new Map<string, string>();
   /** Set further down: write the Cockpit window's status file for the Herdr plugin (debounced). */
   let scheduleHubStatus = () => {};
   let eventsLive = false;
@@ -260,7 +284,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     const hit = paneOf({ paneId });
     if (mode === 'never' || !hit || !isConnected()) return;
     const { space, pane } = hit;
-    const name = paneName(space.tabs.find((t) => t.id === pane.tabId), pane);
+    const name = labelOf(pane);
     let running: string | undefined;
     if (!pane.isAgent) {
       const info = await client.request<PaneProcessInfoResult>('pane.process_info', { pane_id: paneId }).then((r) => r.process_info).catch(() => undefined);
@@ -287,8 +311,11 @@ export function activate(ctx: vscode.ExtensionContext) {
   /** You renamed a Herdr tab: rename the shell's pane, or the agent, in Herdr to match. */
   async function renamedTabByUser(paneId: string, name: string) {
     const hit = paneOf({ paneId });
-    const label = name.trim();
-    if (!hit || !label || !isConnected()) return;
+    if (!hit || !isConnected()) return;
+    // The title was ours ("3 Claude · topic"): what you typed is the name without that number and topic.
+    const label = nameFromTitle(name, numbered() ? hit.pane.number : undefined);
+    // Unchanged (you edited only our part, or VS Code handed the title back differently): the next snapshot puts the title right.
+    if (!label || label === paneName(tabOf(hit.pane), hit.pane, numbered())) return;
     if (hit.pane.isAgent) {
       // Herdr agent names are identifiers (they're also CLI targets).
       const slug = agentSlug(label);
@@ -454,6 +481,14 @@ export function activate(ctx: vscode.ExtensionContext) {
     }, 2000);
   }
 
+  /** Spaces kept at the top of the sidebar, by name, in the order they were pinned (shared by all windows). */
+  const PINS_KEY = 'herdr.pinnedSpaces';
+  const pins = () => ctx.globalState.get<string[]>(PINS_KEY, []);
+  const spaceOrder = () => cfg().get<'activity' | 'herdr'>('spaceOrder', 'activity');
+  /** The spaces in the order the sidebar lists them. */
+  const sidebarOrder = (): Space[] => orderSpaces(model?.spaces ?? [], { order: spaceOrder(), lastActive: (sp) => spaceActivity.get(sp.label), pinned: pins() });
+  const showResources = () => cfg().get<boolean>('showResources', true);
+
   function render() {
     scheduleHubStatus();
     panel.update(
@@ -467,10 +502,16 @@ export function activate(ctx: vscode.ExtensionContext) {
         activity: (id) => activity.get(id),
         usage,
         connection: { ...(conn as object), kind: conn.kind, expectedProtocol: HERDR_PROTOCOL } as ViewConnection,
-        order: cfg().get<'activity' | 'herdr'>('spaceOrder', 'activity'),
+        order: spaceOrder(),
         lastActive: (sp) => spaceActivity.get(sp.label),
+        pinned: pins(),
+        resources: showResources() ? (id) => resources.get(id) : undefined,
         // In the sidebar itself: the secondary sidebar shows a single view as a tab and drops its description.
         versions: { cockpit: String(ctx.extension.packageJSON.version), herdr: conn.kind === 'connected' ? (conn.version ?? undefined) : undefined },
+        numbered: numbered(),
+        note: noteOf,
+        replies: cfg().get<boolean>('replyFromSidebar', true),
+        answers: cfg().get<boolean>('answerFromSidebar', true),
       }),
     );
   }
@@ -493,6 +534,14 @@ export function activate(ctx: vscode.ExtensionContext) {
     if (await activity.poll(targets)) scheduleRender();
   }
   const activityTimer = setInterval(pollActivity, 4000);
+
+  // Memory and CPU of each pane's processes: one `ps` every 10s, only while the sidebar is visible.
+  async function pollResources() {
+    if (!model || !panel.visible || !showResources()) return;
+    const ids = model.spaces.flatMap((sp) => sp.tabs.flatMap((t) => t.panes.map((p) => p.id)));
+    if (await resources.poll(ids)) scheduleRender();
+  }
+  const resourceTimer = setInterval(pollResources, 10_000);
 
   // Agents' plan usage from their local files: once a minute, only while the sidebar is visible.
   let usage: ProviderUsage[] = [];
@@ -522,19 +571,30 @@ export function activate(ctx: vscode.ExtensionContext) {
   // Keep git branch/changes fresh even without Herdr events (gitInfo re-renders when they change).
   const redrawTimer = setInterval(() => model && render(), 15000);
 
+  /**
+   * Open tabs follow their panes: renamed or renumbered in Herdr (TUI, CLI, sidebar), a new prompt, or the pane
+   * turned into an agent (its tab then gets the agent's icon). Titles change in place, without focusing the tab.
+   */
+  function syncTabs() {
+    for (const sp of model?.spaces ?? [])
+      for (const tab of sp.tabs) for (const p of tab.panes) if (terms.has(p.id)) terms.update(p.id, lookOf(p));
+  }
+
+  // The agents' latest prompts: a file size check per agent, and a read only when its log grew.
+  async function pollNotes() {
+    if (!model || !readsPrompts()) return;
+    const targets = model.spaces.flatMap((sp) => sp.agents.map((a) => ({ paneId: a.id, kind: a.agentKind, session: a.session, cwd: a.cwd ?? sp.cwd })));
+    if (!(await notes.poll(targets).catch(() => false))) return;
+    syncTabs();
+    scheduleRender();
+  }
+  const notesTimer = setInterval(pollNotes, 5000);
+
   // ---------- applying a new snapshot ----------
   function apply(next: Model) {
     const prev = model;
     model = next;
-    // Renamed in Herdr (TUI, CLI, sidebar): rename its tab here too, without focusing it.
-    for (const sp of next.spaces)
-      for (const tab of sp.tabs)
-        for (const p of tab.panes) {
-          const n = paneName(tab, p);
-          const was = paneNames.get(p.id);
-          if (was !== undefined && was !== n && terms.has(p.id)) terms.rename(p.id, n);
-          paneNames.set(p.id, n);
-        }
+    syncTabs();
     renderStatus();
 
     // Notifications on agent transitions.
@@ -575,7 +635,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       const sp = next.spaces.find((s) => s.id === focused);
       if (sp) {
         log.appendLine(`follow: herdr focused ${sp.label}`);
-        switchTo(sp, { fromHerdr: true });
+        switchTo(sp, { fromHerdr: true }).catch((e) => log.appendLine(`follow: switching to ${sp.label} failed: ${e instanceof Error ? (e.stack ?? e.message) : e}`));
       }
     }
     lastFocusedSpace = focused;
@@ -586,15 +646,26 @@ export function activate(ctx: vscode.ExtensionContext) {
     if (shape(prev) !== shape(next)) pollActivity();
     const kinds = (m?: Model) => [...new Set(m?.spaces.flatMap((s) => s.agents.map((a) => a.agentKind)) ?? [])].sort().join();
     if (kinds(prev) !== kinds(next)) pollUsage();
+    // A new agent, or one that started another session: its description shouldn't wait for the next tick.
+    const sessions = (m?: Model) => m?.spaces.flatMap((s) => s.agents.map((a) => `${a.id}=${a.session ?? ''}`)).join();
+    if (sessions(prev) !== sessions(next)) void pollNotes();
   }
 
   async function notify(space: Space, agent: Pane) {
-    const msg = `${agent.label} in ${space.label} is ${agent.status}`;
+    // Every open editor window sees the change. The one you're in shows it; when you're in none of them, the
+    // Cockpit window does, else whichever window gets there first: one toast, not one per window.
+    const seq = agent.raw.agent?.state_change_seq;
+    if (typeof seq === 'number') {
+      const wait = vscode.window.state.focused ? 0 : isHubWindow() ? 300 : 700;
+      if (wait) await sleep(wait);
+      if (!claimNotice(`${socketPath()}\n${agent.id}\n${agent.status}\n${seq}`)) return;
+    }
+    const msg = `${labelOf(agent)} in ${space.label} is ${agent.status}`;
     const actions = agent.status === 'done' ? ['Review changes', 'Attach'] : ['Attach'];
     const show = agent.status === 'blocked' ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
     const pick = await show(`Herdr: ${msg}`, ...actions);
     if (pick === 'Attach') await attachPane(space, agent);
-    if (pick === 'Review changes') await reviewChanges(agent.cwd ?? space.cwd, agent.label);
+    if (pick === 'Review changes') await reviewChanges(agent.cwd ?? space.cwd, labelOf(agent));
   }
 
   function renderStatus() {
@@ -607,10 +678,13 @@ export function activate(ctx: vscode.ExtensionContext) {
         conn.kind === 'down' ? `${DOWN_TEXT[conn.reason]} Click for options.` : conn.kind === 'starting' ? 'Starting Herdr…' : 'Connecting to Herdr…';
       status.command = 'herdr.connectionMenu';
       vscode.commands.executeCommand('setContext', 'herdr.connected', false);
+      vscode.commands.executeCommand('setContext', 'herdr.hasAgents', false);
       return;
     }
     vscode.commands.executeCommand('setContext', 'herdr.connected', true);
     const agents = model.spaces.flatMap((s) => s.agents);
+    // "Send to Agent" in the editor's menus only while there is one.
+    vscode.commands.executeCommand('setContext', 'herdr.hasAgents', agents.length > 0);
     const count = (s: AgentStatus) => agents.filter((a) => a.status === s).length;
     const blocked = count('blocked');
     const done = count('done');
@@ -632,6 +706,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   // ---------- actions ----------
   async function ensureMounted(space: Space, pin = false): Promise<boolean> {
     const r = await mountSpace(space, pin);
+    if (r !== 'already') log.appendLine(`mount ${space.label}: ${r}`);
     if (r === 'no-window') {
       const pick = await vscode.window.showWarningMessage(
         'Herdr: open a folder or the Herdr Cockpit window first, so spaces can be mounted next to it.',
@@ -711,11 +786,14 @@ export function activate(ctx: vscode.ExtensionContext) {
       if (opts.autoAttach ?? cfg().get<boolean>('autoAttachOnSwitch', true)) {
         // Every pane gets its own tab: agents (most urgent first), then shells in Herdr's tab order.
         // Tabs appear in the order they're opened (editor and panel alike): open all, then focus the first.
-        const panes = attachOrder(space, cfg().get<boolean>('autoAttachShells', true));
+        // Numbered tabs open in Herdr's tab order instead, so they read 1, 2, 3 like the sidebar.
+        const panes = attachOrder(space, cfg().get<boolean>('autoAttachShells', true), numbered());
         // Following Herdr, a pane another editor's Cockpit window has stays with it (shown read-only here).
         const polite = !!opts.fromHerdr;
         for (const p of panes) terms.attach(p, { preserveFocus: true, polite });
-        if (panes[0]) terms.attach(panes[0], { polite });
+        // In front: the agent that most needs you, whatever order the tabs are in.
+        const first = mostUrgent(space) ?? panes[0];
+        if (first) terms.attach(first, { polite });
       }
     } finally {
       switching = false;
@@ -776,9 +854,15 @@ export function activate(ctx: vscode.ExtensionContext) {
       vscode.window.showWarningMessage('Herdr: no spaces yet. Create one with the + next to Spaces.');
       return;
     }
+    const here = currentSpace()?.id;
+    const pinned = new Set(pins());
     const pick = await vscode.window.showQuickPick(
-      model.spaces.map((s) => ({ label: s.label, description: [s.status, s.cwd].filter(Boolean).join(' · '), s })),
-      { title: 'Switch to Herdr space' },
+      sidebarOrder().map((s) => ({
+        label: `${pinned.has(s.label) ? '$(pinned) ' : ''}${s.label}`,
+        description: [s.id === here ? 'you are here' : undefined, s.status, s.agents.length ? `${s.agents.length} agent${s.agents.length === 1 ? '' : 's'}` : undefined, s.cwd].filter(Boolean).join(' · '),
+        s,
+      })),
+      { title: 'Switch to Herdr space', placeHolder: 'A space, in the order of the sidebar', matchOnDescription: true },
     );
     return pick?.s;
   };
@@ -804,10 +888,126 @@ export function activate(ctx: vscode.ExtensionContext) {
     },
     agentNames: () => model?.spaces.flatMap((s) => s.agents.map((a) => a.raw.agent?.name).filter((n): n is string => !!n)) ?? [],
     agents: () => cfg().get<string[]>('agents', ['claude', 'codex', 'kiro', 'cursor']),
-    renameTerminal: async (paneId, name) => terms.rename(paneId, name),
+    labelOf,
     ensureConnected: () => ensureConnected(),
     log: (m) => log.appendLine(m),
   };
+  // ---------- talking to agents, tasks ----------
+  const setting = <T,>(key: string, fallback: T): T => cfg().get<T>(key, fallback);
+  const talk: TalkDeps = {
+    actions: manage.actions,
+    spaces: () => model?.spaces ?? [],
+    paneOf: (paneId) => paneOf({ paneId }),
+    labelOf,
+    noteOf: (paneId) => noteOf(paneId),
+    agentIcon,
+    attach: (space, pane) => attachPane(space, pane),
+    refresh: () => refresh(),
+    ensureConnected: () => ensureConnected(),
+    setting,
+    state: ctx.workspaceState,
+    log: (m) => log.appendLine(m),
+  };
+  const reviewNotes = new ReviewNotes(talk);
+  const tasks: TaskDeps = { ...manage, setting, state: ctx.globalState, log: (line) => log.appendLine(line), review: (space) => vscode.commands.executeCommand('herdr.reviewChanges', { spaceId: space.id } satisfies Target) };
+
+  /** The space you're working in: the one of the Herdr tab in front, else the one mounted space, else Herdr's focused one. */
+  const currentSpace = (): Space | undefined => {
+    const mounted = model?.spaces.filter(isMounted) ?? [];
+    const id = terms.spaceOf(vscode.window.activeTerminal) ?? (mounted.length === 1 ? mounted[0].id : undefined) ?? model?.focusedSpaceId;
+    return model?.spaces.find((s) => s.id === id);
+  };
+
+  /** A window shortcut pressed while a Herdr tab had the keyboard (the tab passes it on: see WINDOW_ACTIONS). */
+  function windowAction(a: WindowAction) {
+    if (a === 'go-to') return void vscode.commands.executeCommand('herdr.goTo');
+    if (a === 'next-attention') return void vscode.commands.executeCommand('herdr.focusAttention');
+    if (a === 'send') return void vscode.commands.executeCommand('herdr.messageAgent');
+    if (a === 'space') return void vscode.commands.executeCommand('herdr.switchSpace');
+    if (a === 'space-next') return void vscode.commands.executeCommand('herdr.nextSpace');
+    if (a === 'space-previous') return void vscode.commands.executeCommand('herdr.previousSpace');
+    if (a === 'new-space') return void vscode.commands.executeCommand('herdr.newSpace');
+    if (a === 'new-tab') return void vscode.commands.executeCommand('herdr.newTab');
+    return void vscode.commands.executeCommand('herdr.focusTab', Number(a.slice(4)));
+  }
+
+  /**
+   * The next / previous space in the sidebar's order. That order moves a space up the moment it becomes active,
+   * so the list is taken when the first key is pressed and kept while the keys keep coming: pressing it again
+   * goes on to the next one instead of back to the one just left.
+   */
+  let cycle: { ids: string[]; at: number } | undefined;
+  async function cycleSpace(step: 1 | -1) {
+    if (!model && !(await ensureConnected())) return;
+    if (!model?.spaces.length) return;
+    const now = Date.now();
+    const known = new Set(model.spaces.map((s) => s.id));
+    if (!cycle || now - cycle.at > 5000 || cycle.ids.length !== known.size || cycle.ids.some((id) => !known.has(id))) cycle = { ids: sidebarOrder().map((s) => s.id), at: now };
+    cycle.at = now;
+    const { ids } = cycle;
+    const i = ids.indexOf(currentSpace()?.id ?? '');
+    const next = ids[i < 0 ? (step > 0 ? 0 : ids.length - 1) : (i + step + ids.length) % ids.length];
+    const sp = model.spaces.find((s) => s.id === next);
+    if (!sp) return;
+    vscode.window.setStatusBarMessage(`$(layers) ${sp.label}  (${ids.indexOf(next) + 1} of ${ids.length})`, 2500);
+    await switchTo(sp);
+  }
+
+  async function setPinned(sp: Space, on: boolean) {
+    const now = pins().filter((l) => l !== sp.label);
+    if (on) now.push(sp.label);
+    await ctx.globalState.update(PINS_KEY, now.slice(-100));
+    render();
+  }
+
+  /** Memory and CPU by tab, heaviest first; picking one goes to it. */
+  async function showResourceList(only?: Space) {
+    if (!model && !(await ensureConnected())) return;
+    if (!model) return;
+    await resources.poll(model.spaces.flatMap((sp) => sp.tabs.flatMap((t) => t.panes.map((p) => p.id))));
+    type Item = vscode.QuickPickItem & { space: Space; pane: Pane; memory: number };
+    const items: Item[] = [];
+    for (const space of only ? [only] : model.spaces)
+      for (const pane of attachOrder(space, true, true)) {
+        const u = resources.get(pane.id);
+        if (!u) continue;
+        items.push({
+          label: labelOf(pane),
+          description: [formatBytes(u.memory), `${Math.round(u.cpu)}% CPU`, only ? undefined : space.label].filter(Boolean).join(' · '),
+          detail: u.top.map((t) => `${t.name}${t.count > 1 ? ` ×${t.count}` : ''} ${formatBytes(t.memory)}`).join('   ') + (u.processes > u.top.reduce((n, t) => n + t.count, 0) ? `   … ${u.processes} processes` : ''),
+          iconPath: pane.isAgent ? (agentIcon(pane.agentKind) ?? new vscode.ThemeIcon('hubot')) : new vscode.ThemeIcon('terminal'),
+          space,
+          pane,
+          memory: u.memory,
+        });
+      }
+    if (!items.length) return void vscode.window.showInformationMessage(process.platform === 'win32' ? "Herdr: memory and CPU by tab aren't available on Windows yet." : 'Herdr: nothing to measure yet.');
+    items.sort((a, b) => b.memory - a.memory);
+    const total = items.reduce((n, i) => n + i.memory, 0);
+    const pick = await vscode.window.showQuickPick(items, {
+      title: `Memory and CPU by tab${only ? ` — ${only.label}` : ''}: ${formatBytes(total)} of ${formatBytes(os.totalmem())}`,
+      placeHolder: 'Heaviest first. Memory is resident memory of everything started in the tab; CPU is percent of one core. Enter goes to the tab.',
+      matchOnDescription: true,
+      matchOnDetail: true,
+    });
+    if (pick) await attachPane(pick.space, pick.pane);
+  }
+
+  /**
+   * Talk to another Herdr session. Pane ids repeat across sessions ("w1:p1" exists in each), so the open tabs
+   * are detached first and what was known about agents' states is forgotten: no tab shows the wrong pane and
+   * no "agent is done" fires for a pane of the other session.
+   */
+  async function useSession(socket: string | undefined) {
+    terms.prune(new Set());
+    stateSince.clear();
+    resources.clear();
+    lastStatus = new Map();
+    firstLoad = true;
+    await cfg().update('socketPath', socket, vscode.ConfigurationTarget.Global);
+    await kick();
+  }
+
   /** A space or pane from a sidebar/context-menu target. */
   const itemOf = (t?: Target): { space: Space; pane?: Pane } | undefined => {
     const space = model?.spaces.find((s) => s.id === t?.spaceId);
@@ -828,7 +1028,8 @@ export function activate(ctx: vscode.ExtensionContext) {
       ...manage,
       targetSpace,
       newPty: (target) => terms.newPty(target),
-      adopt: (paneId, spaceId, term, pty, name) => terms.adopt(paneId, spaceId, term, pty, name),
+      // A "+" tab starting an agent already has that agent's icon.
+      adopt: (paneId, spaceId, term, pty, name, startingAs) => terms.adopt(paneId, spaceId, term, pty, name, startingAs ? (agentLogo(startingAs)?.file ?? 'agent') : undefined),
       paneOf: (term) => terms.paneOf(term),
       startHerdr: () => startHerdr(),
     }),
@@ -841,15 +1042,18 @@ export function activate(ctx: vscode.ExtensionContext) {
       render();
       pollActivity();
       pollUsage();
+      void pollResources();
     }),
     vscode.window.onDidChangeWindowState((w) => w.focused && !isConnected() && kick()),
     status,
     terms,
-    { dispose: () => { clearTimeout(pollTimer); clearInterval(redrawTimer); clearInterval(activityTimer); clearInterval(usageTimer); clearTimeout(renderTimer); stopWatchingSocket(); sub?.dispose(); } },
+    { dispose: () => { clearTimeout(pollTimer); clearInterval(redrawTimer); clearInterval(activityTimer); clearInterval(resourceTimer); clearInterval(usageTimer); clearInterval(notesTimer); clearTimeout(renderTimer); stopWatchingSocket(); sub?.dispose(); } },
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration('herdr')) return;
+      syncTabs();
       render();
       if (e.affectsConfiguration('herdr.showShellPanes')) pollActivity();
+      if (e.affectsConfiguration('herdr.showResources')) void pollResources();
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => render()),
     vscode.workspace.onDidGrantWorkspaceTrust(() => render()),
@@ -907,11 +1111,64 @@ export function activate(ctx: vscode.ExtensionContext) {
       if (hit) await attachPane(hit.space, hit.pane);
     }),
     vscode.commands.registerCommand('herdr.reviewChanges', async (t?: Target) => {
+      // The changed files of a review take notes for the agent (reviewNotes.ts).
+      const reviewing = (plan: Parameters<ReviewNotes['reviewing']>[0]) => reviewNotes.reviewing(plan);
       const hit = paneOf(t);
-      if (hit) return reviewChanges(hit.pane.cwd ?? hit.space.cwd, hit.pane.label);
+      if (hit) return reviewChanges(hit.pane.cwd ?? hit.space.cwd, labelOf(hit.pane), reviewing);
       const sp = await spaceFrom(t);
-      if (sp) await reviewChanges(sp.cwd, sp.label);
+      if (sp) await reviewChanges(sp.cwd, sp.label, reviewing);
     }),
+    // For the integration test (src/test/vscode): what Review would offer, and one scope opened, without the picker.
+    ...(process.env.HERDR_HUB_TEST_SESSION
+      ? [
+          vscode.commands.registerCommand('herdr.test.reviewPlan', (cwd: string) => reviewPlan(cwd)),
+          vscode.commands.registerCommand('herdr.test.reviewOpen', async (cwd: string, id: string) => {
+            const plan = await reviewPlan(cwd);
+            const scope = typeof plan === 'string' ? undefined : plan.scopes.find((s) => s.id === id);
+            if (typeof plan === 'string' || !scope) return;
+            const title = scopeTitle(scope, plan, 'test');
+            return { title, how: await openAll(scope, title) };
+          }),
+          // The sidebar's space order, the pinned spaces, and the memory measured per pane.
+          vscode.commands.registerCommand('herdr.test.sidebar', async () => {
+            const ids = (model?.spaces ?? []).flatMap((sp) => sp.tabs.flatMap((t) => t.panes.map((p) => p.id)));
+            await resources.poll(ids);
+            return { order: sidebarOrder().map((sp) => sp.id), pinned: pins(), memory: Object.fromEntries(ids.map((id) => [id, resources.get(id)?.memory ?? 0])) };
+          }),
+          // What this window knows about a pane.
+          vscode.commands.registerCommand('herdr.test.pane', (paneId: string) => {
+            const hit = paneOf({ paneId });
+            return hit && { status: hit.pane.status, isAgent: hit.pane.isAgent, number: hit.pane.number, space: hit.space.id, cwd: hit.pane.cwd ?? hit.space.cwd };
+          }),
+          vscode.commands.registerCommand('herdr.test.note', (file: string, startLine: number, endLine: number, text: string) =>
+            reviewNotes.addAt(vscode.Uri.file(file), new vscode.Range(startLine - 1, 0, endLine - 1, 0), text),
+          ),
+          vscode.commands.registerCommand('herdr.test.notes', () => reviewNotes.count),
+          vscode.commands.registerCommand('herdr.test.createTask', async (spaceId: string, branch: string, kind: string, task: string) => {
+            // The space was made a moment ago with the CLI: a refresh already under way may not have it yet.
+            let base: Space | undefined;
+            for (let i = 0; i < 25 && !base; i++) {
+              await refresh();
+              base = model?.spaces.find((s) => s.id === spaceId);
+              if (!base) await new Promise((r) => setTimeout(r, 200));
+            }
+            if (!base) log.appendLine(`test: space ${spaceId} isn't in the snapshot (${model?.spaces.map((s) => s.id).join(', ')})`);
+            return base && createTask(tasks, base, branch, kind, task);
+          }),
+          vscode.commands.registerCommand('herdr.test.pushPlan', async (cwd: string) => {
+            const at = await repositoryAt(cwd);
+            return typeof at === 'string' ? at : pushPlan(at.repo);
+          }),
+          vscode.commands.registerCommand('herdr.test.push', async (cwd: string) => {
+            const at = await repositoryAt(cwd);
+            if (typeof at === 'string') return at;
+            const plan = pushPlan(at.repo);
+            if (typeof plan === 'string') return plan;
+            await pushBranch(at.repo, plan);
+            return 'pushed';
+          }),
+        ]
+      : []),
     vscode.commands.registerCommand('herdr.toggleShellPanes', () =>
       cfg().update('showShellPanes', !showShells(), vscode.ConfigurationTarget.Global),
     ),
@@ -933,9 +1190,21 @@ export function activate(ctx: vscode.ExtensionContext) {
     }),
     vscode.commands.registerCommand('herdr.newSpace', () => newSpace(manage)),
     vscode.commands.registerCommand('herdr.newTab', async (t?: Target) => {
-      const sp = await spaceFrom(t);
+      // From the keyboard: the space you're in.
+      const sp = t?.spaceId || t?.paneId ? await spaceFrom(t) : (currentSpace() ?? (await spaceFrom()));
       if (sp) await newTab(manage, sp);
     }),
+    vscode.commands.registerCommand('herdr.nextSpace', () => cycleSpace(1)),
+    vscode.commands.registerCommand('herdr.previousSpace', () => cycleSpace(-1)),
+    vscode.commands.registerCommand('herdr.pinToTop', async (t?: Target) => {
+      const sp = await spaceFrom(t);
+      if (sp) await setPinned(sp, true);
+    }),
+    vscode.commands.registerCommand('herdr.unpinFromTop', async (t?: Target) => {
+      const sp = model?.spaces.find((s) => s.id === t?.spaceId) ?? (await spaceFrom(t));
+      if (sp) await setPinned(sp, false);
+    }),
+    vscode.commands.registerCommand('herdr.showResources', (t?: Target) => showResourceList(model?.spaces.find((s) => s.id === t?.spaceId))),
     vscode.commands.registerCommand('herdr.rename', async (t?: Target) => {
       const it = itemOf(t);
       if (it) await rename(manage, it);
@@ -956,14 +1225,92 @@ export function activate(ctx: vscode.ExtensionContext) {
     }),
     vscode.commands.registerCommand('herdr.focusAttention', async () => {
       if (!model) return refresh();
-      const rank: AgentStatus[] = ['blocked', 'done'];
-      for (const s of rank)
-        for (const sp of model.spaces) {
-          const a = sp.agents.find((x) => x.status === s);
-          if (a) return attachPane(sp, a);
-        }
-      vscode.window.showInformationMessage('Herdr: no agent needs attention right now.');
+      // The sidebar's "Needs you" order. Run it again from one of them and it goes on to the next.
+      const waiting = attentionOrder(model.spaces, (id) => stateSince.get(id)?.at);
+      if (!waiting.length) return void vscode.window.showInformationMessage('Herdr: no agent needs attention right now.');
+      const here = terms.paneOf(vscode.window.activeTerminal)?.paneId;
+      const next = waiting[(waiting.findIndex((w) => w.pane.id === here) + 1) % waiting.length];
+      return attachPane(next.space, next.pane);
     }),
+    // ---------- talking to agents ----------
+    reviewNotes,
+    vscode.languages.registerCodeActionsProvider({ scheme: 'file' }, quickFixProvider(talk), { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
+    vscode.commands.registerCommand('herdr.sendToAgent', (arg?: SendArg) => sendToAgent(talk, arg)),
+    vscode.commands.registerCommand('herdr.messageAgent', (arg?: { paneId?: string; text?: string }) => messageAgent(talk, arg)),
+    vscode.commands.registerCommand('herdr.answerAgent', (arg?: { paneId?: string; key?: string; expect?: string }) => answerAgent(talk, arg)),
+    vscode.commands.registerCommand('herdr.note.add', (reply: vscode.CommentReply) => reviewNotes.add(reply)),
+    vscode.commands.registerCommand('herdr.note.addAndSend', (reply: vscode.CommentReply) => {
+      reviewNotes.add(reply);
+      return reviewNotes.send(reply.thread);
+    }),
+    // From a thread's title bar (the thread), the status bar or the palette (nothing).
+    vscode.commands.registerCommand('herdr.note.send', (arg?: vscode.CommentThread | vscode.CommentReply) => reviewNotes.send(arg && 'thread' in arg ? arg.thread : arg)),
+    vscode.commands.registerCommand('herdr.note.delete', (note: vscode.Comment) => reviewNotes.delete(note)),
+    vscode.commands.registerCommand('herdr.note.deleteThread', (thread: vscode.CommentThread) => reviewNotes.deleteThread(thread)),
+    vscode.commands.registerCommand('herdr.note.discardAll', () => reviewNotes.discardAll()),
+
+    // ---------- tasks ----------
+    vscode.commands.registerCommand('herdr.newTask', (t?: Target) => newTask(tasks, model?.spaces.find((s) => s.id === t?.spaceId) ?? currentSpace())),
+    vscode.commands.registerCommand('herdr.finishTask', async (t?: Target) => {
+      const sp = model?.spaces.find((s) => s.id === t?.spaceId) ?? currentSpace() ?? (await spaceFrom(t));
+      if (sp) await finishTask(tasks, sp);
+    }),
+
+    // ---------- getting around ----------
+    vscode.commands.registerCommand('herdr.goTo', async () => {
+      if (!model && !(await ensureConnected())) return;
+      if (!model) return;
+      type Item = vscode.QuickPickItem & { space?: Space; pane?: Pane };
+      const here = terms.paneOf(vscode.window.activeTerminal)?.paneId;
+      const items: Item[] = [];
+      for (const space of model.spaces) {
+        const panes = attachOrder(space, true, true);
+        if (!panes.length) continue;
+        items.push({ label: space.label, kind: vscode.QuickPickItemKind.Separator });
+        for (const pane of panes) {
+          const act = activity.get(pane.id);
+          items.push({
+            label: labelOf(pane),
+            // The space is in each row too, so typing its name narrows the list.
+            description: [space.label, pane.isAgent ? pane.status : 'shell', pane.id === here ? 'you are here' : undefined].filter(Boolean).join(' · '),
+            detail: pane.isAgent ? (noteOf(pane.id) ?? pane.title) : act?.command ? `$ ${act.command}` : undefined,
+            iconPath: pane.isAgent ? (agentIcon(pane.agentKind) ?? new vscode.ThemeIcon('hubot')) : new vscode.ThemeIcon('terminal'),
+            space,
+            pane,
+          });
+        }
+      }
+      if (!items.length) return void vscode.window.showInformationMessage('Herdr: no agents or shells yet.');
+      const pick = await vscode.window.showQuickPick(items, { title: 'Go to an agent or shell', placeHolder: 'A number, a name, a space, or words from what it was asked', matchOnDescription: true, matchOnDetail: true });
+      if (pick?.space && pick.pane) await attachPane(pick.space, pick.pane);
+    }),
+    vscode.commands.registerCommand('herdr.focusTab', async (n?: number) => {
+      if (!model) await refresh();
+      const space = currentSpace();
+      if (!space) return void vscode.window.showInformationMessage('Herdr: switch to a space first.');
+      const typed = typeof n === 'number' ? n : Number(await vscode.window.showInputBox({ title: `Go to tab in ${space.label}`, prompt: 'Tab number, as shown in the sidebar and on the terminal tabs', validateInput: (v) => (/^[1-9]\d?$/.test(v.trim()) ? undefined : 'A number') }));
+      if (!typed) return;
+      const pane = space.tabs[typed - 1]?.panes[0];
+      if (!pane) return void vscode.window.setStatusBarMessage(`Herdr: ${space.label} has no tab ${typed}`, 3000);
+      await attachPane(space, pane);
+    }),
+    vscode.commands.registerCommand('herdr.pickSession', async () => {
+      const sessions = await listSessions();
+      const current = socketPath();
+      type Item = vscode.QuickPickItem & { socket: string; isDefault: boolean };
+      const items: Item[] = sessions.map((s) => ({
+        label: `${s.socket === current ? '$(check) ' : ''}${s.name ?? 'Default session'}`,
+        description: s.running ? 'running' : 'not running',
+        detail: s.socket,
+        socket: s.socket,
+        isDefault: !s.name,
+      }));
+      const pick = await vscode.window.showQuickPick(items, { title: 'Herdr session', placeHolder: 'Which Herdr session should this editor show? (applies to all its windows)' });
+      if (!pick || pick.socket === current) return;
+      // The default session needs no setting, unless the environment points this editor somewhere else.
+      await useSession(pick.isDefault && resolveSocketPath(undefined) === pick.socket ? undefined : pick.socket);
+    }),
+
     vscode.commands.registerCommand('herdr.openTui', () => {
       const t = vscode.window.createTerminal({
         name: 'herdr',
@@ -1052,9 +1399,7 @@ export function activate(ctx: vscode.ExtensionContext) {
         `Switch to "${req.session}"`,
       );
       if (!pick) return;
-      const base = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'herdr');
-      await cfg().update('socketPath', path.join(base, 'sessions', req.session, 'herdr.sock'), vscode.ConfigurationTarget.Global);
-      await kick();
+      await useSession(path.join(herdrConfigDir(), 'sessions', req.session, 'herdr.sock'));
     }
     if (req.kind === 'file') {
       // Files in your spaces, panes or open folders open directly; anything else asks.
@@ -1192,6 +1537,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   }
   try {
     pruneClaims();
+    pruneNotices();
   } catch {
     // best effort
   }

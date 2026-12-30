@@ -2,7 +2,7 @@
   "name": "herdr-cockpit",
   "displayName": "Herdr Cockpit",
   "description": "Your Herdr agents and spaces in one VS Code window: files, git, diffs and all your extensions next to the agents, with Claude Code, Codex and Kiro usage in one place. No extra Herdr plugins or windows.",
-  "version": "0.2.7",
+  "version": "0.3.3",
   "publisher": "sriharirao",
   "icon": "media/icon.png",
   "galleryBanner": {
@@ -70,13 +70,41 @@
       },
       {
         "command": "herdr.switchSpace",
-        "title": "Switch to Space",
+        "title": "Switch to Space…",
         "category": "Herdr Cockpit",
         "icon": "$(arrow-right)"
       },
       {
+        "command": "herdr.nextSpace",
+        "title": "Next Space",
+        "category": "Herdr Cockpit"
+      },
+      {
+        "command": "herdr.previousSpace",
+        "title": "Previous Space",
+        "category": "Herdr Cockpit"
+      },
+      {
+        "command": "herdr.pinToTop",
+        "title": "Pin Space to Top",
+        "category": "Herdr Cockpit",
+        "icon": "$(pinned)"
+      },
+      {
+        "command": "herdr.unpinFromTop",
+        "title": "Unpin Space from Top",
+        "category": "Herdr Cockpit",
+        "icon": "$(pin)"
+      },
+      {
+        "command": "herdr.showResources",
+        "title": "Show Memory and CPU by Tab",
+        "category": "Herdr Cockpit",
+        "icon": "$(pulse)"
+      },
+      {
         "command": "herdr.pinSpace",
-        "title": "Mount Space Alongside (Pin)",
+        "title": "Mount Space Alongside",
         "category": "Herdr Cockpit",
         "icon": "$(pin)"
       },
@@ -248,6 +276,85 @@
         "title": "Open Terminal Output in Editor",
         "category": "Herdr Cockpit",
         "icon": "$(go-to-file)"
+      },
+      {
+        "command": "herdr.sendToAgent",
+        "title": "Send to Agent…",
+        "category": "Herdr Cockpit",
+        "icon": "$(send)"
+      },
+      {
+        "command": "herdr.messageAgent",
+        "title": "Message Agent…",
+        "category": "Herdr Cockpit",
+        "icon": "$(comment)"
+      },
+      {
+        "command": "herdr.answerAgent",
+        "title": "Answer Blocked Agent",
+        "category": "Herdr Cockpit"
+      },
+      {
+        "command": "herdr.goTo",
+        "title": "Go to Agent or Shell…",
+        "category": "Herdr Cockpit",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "herdr.focusTab",
+        "title": "Go to Tab by Number…",
+        "category": "Herdr Cockpit"
+      },
+      {
+        "command": "herdr.newTask",
+        "title": "New Task… (Worktree, Agent, First Prompt)",
+        "category": "Herdr Cockpit",
+        "icon": "$(rocket)"
+      },
+      {
+        "command": "herdr.finishTask",
+        "title": "Finish Task… (Push Branch)",
+        "category": "Herdr Cockpit"
+      },
+      {
+        "command": "herdr.pickSession",
+        "title": "Choose Herdr Session…",
+        "category": "Herdr Cockpit"
+      },
+      {
+        "command": "herdr.note.add",
+        "title": "Add Note",
+        "category": "Herdr Cockpit",
+        "enablement": "!commentIsEmpty"
+      },
+      {
+        "command": "herdr.note.addAndSend",
+        "title": "Add and Send to Agent",
+        "category": "Herdr Cockpit",
+        "enablement": "!commentIsEmpty"
+      },
+      {
+        "command": "herdr.note.send",
+        "title": "Send Notes to Agent",
+        "category": "Herdr Cockpit",
+        "icon": "$(send)"
+      },
+      {
+        "command": "herdr.note.delete",
+        "title": "Delete Note",
+        "category": "Herdr Cockpit",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "herdr.note.deleteThread",
+        "title": "Delete These Notes",
+        "category": "Herdr Cockpit",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "herdr.note.discardAll",
+        "title": "Discard All Notes for Agents",
+        "category": "Herdr Cockpit"
       }
     ],
     "menus": {
@@ -291,6 +398,21 @@
           "command": "herdr.dumpSnapshot",
           "when": "view == herdr.spaces",
           "group": "3_tools@3"
+        },
+        {
+          "command": "herdr.goTo",
+          "when": "view == herdr.spaces",
+          "group": "2_open@0"
+        },
+        {
+          "command": "herdr.newTask",
+          "when": "view == herdr.spaces && herdr.connected",
+          "group": "1_follow@0"
+        },
+        {
+          "command": "herdr.pickSession",
+          "when": "view == herdr.spaces",
+          "group": "3_tools@0"
         }
       ],
       "commandPalette": [
@@ -357,6 +479,26 @@
         {
           "command": "herdr.terminal.openOutput",
           "when": "herdr.terminalActive"
+        },
+        {
+          "command": "herdr.answerAgent",
+          "when": "false"
+        },
+        {
+          "command": "herdr.note.add",
+          "when": "false"
+        },
+        {
+          "command": "herdr.note.addAndSend",
+          "when": "false"
+        },
+        {
+          "command": "herdr.note.delete",
+          "when": "false"
+        },
+        {
+          "command": "herdr.note.deleteThread",
+          "when": "false"
         }
       ],
       "webview/context": [
@@ -374,6 +516,21 @@
           "command": "herdr.unmountSpace",
           "when": "webviewId == herdr.spaces && webviewSection == space-mounted",
           "group": "1_space@2"
+        },
+        {
+          "command": "herdr.pinToTop",
+          "when": "webviewId == herdr.spaces && webviewSection =~ /^space/ && !herdrPinned",
+          "group": "1_space@3"
+        },
+        {
+          "command": "herdr.unpinFromTop",
+          "when": "webviewId == herdr.spaces && webviewSection =~ /^space/ && herdrPinned",
+          "group": "1_space@3"
+        },
+        {
+          "command": "herdr.showResources",
+          "when": "webviewId == herdr.spaces && webviewSection =~ /^space/",
+          "group": "2_review@3"
         },
         {
           "command": "herdr.attach",
@@ -404,6 +561,21 @@
           "command": "herdr.closeInHerdr",
           "when": "webviewId == herdr.spaces && webviewSection",
           "group": "8_close@1"
+        },
+        {
+          "command": "herdr.messageAgent",
+          "when": "webviewId == herdr.spaces && webviewSection == agent",
+          "group": "1_pane@2"
+        },
+        {
+          "command": "herdr.newTask",
+          "when": "webviewId == herdr.spaces && webviewSection =~ /^space/",
+          "group": "0_create@2"
+        },
+        {
+          "command": "herdr.finishTask",
+          "when": "webviewId == herdr.spaces && webviewSection =~ /^space/",
+          "group": "2_review@2"
         }
       ],
       "terminal/context": [
@@ -428,6 +600,51 @@
           "command": "herdr.terminal.openOutput",
           "when": "herdr.terminalActive",
           "group": "0_herdr@2"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "herdr.sendToAgent",
+          "when": "herdr.hasAgents && resourceScheme =~ /^(file|untitled)$/",
+          "group": "9_herdr@1"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "herdr.sendToAgent",
+          "when": "herdr.hasAgents && resourceScheme == file",
+          "group": "7_modification@9"
+        }
+      ],
+      "comments/commentThread/context": [
+        {
+          "command": "herdr.note.add",
+          "group": "inline@1",
+          "when": "commentController == herdr.notes"
+        },
+        {
+          "command": "herdr.note.addAndSend",
+          "group": "inline@2",
+          "when": "commentController == herdr.notes"
+        }
+      ],
+      "comments/commentThread/title": [
+        {
+          "command": "herdr.note.send",
+          "group": "navigation@1",
+          "when": "commentController == herdr.notes && !commentThreadIsEmpty"
+        },
+        {
+          "command": "herdr.note.deleteThread",
+          "group": "navigation@2",
+          "when": "commentController == herdr.notes && !commentThreadIsEmpty"
+        }
+      ],
+      "comments/comment/title": [
+        {
+          "command": "herdr.note.delete",
+          "group": "inline@1",
+          "when": "commentController == herdr.notes && comment == herdrNote"
         }
       ]
     },
@@ -576,6 +793,54 @@
           "type": "boolean",
           "default": false,
           "description": "Marks this window as the Herdr Cockpit window (set automatically by 'Set Up Cockpit Window')."
+        },
+        "herdr.numberTabs": {
+          "type": "boolean",
+          "default": true,
+          "description": "Number the agents and shells of a space (1, 2, 3 in Herdr's tab order) in the sidebar and on their terminal tabs, so you can tell at a glance which tab is which row. Tabs then open in that order."
+        },
+        "herdr.describeTabs": {
+          "type": "boolean",
+          "default": true,
+          "description": "Add what an agent is working on to its terminal tab's title (\"3 Claude · add retries to the uploader\"), updated as you give it new prompts."
+        },
+        "herdr.agentDescription": {
+          "type": "string",
+          "enum": [
+            "latestPrompt",
+            "agentTitle"
+          ],
+          "enumDescriptions": [
+            "What you last asked the agent, read from its own session log on this machine (Claude Code and Codex). It follows the work as it moves on.",
+            "The agent's own title for the session, which usually stays on its first topic."
+          ],
+          "default": "latestPrompt",
+          "description": "What the line under an agent's name in the sidebar (and its terminal tab) says it's working on."
+        },
+        "herdr.replyFromSidebar": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a message box on an agent's row when it's expanded (and on \"Needs you\" cards of finished agents): Enter sends what you type to that agent as a prompt."
+        },
+        "herdr.answerFromSidebar": {
+          "type": "boolean",
+          "default": true,
+          "description": "When a blocked agent's screen ends in a numbered question (\"1. Yes  2. Yes, and don't ask again  3. No\"), show its answers as buttons on its \"Needs you\" card. A click presses that number in the agent, after checking that it's still blocked on the same question."
+        },
+        "herdr.quickFixSendToAgent": {
+          "type": "boolean",
+          "default": true,
+          "description": "Offer \"Ask an agent to fix\" in the quick fixes of errors and warnings while an agent is running in Herdr."
+        },
+        "herdr.taskBranchPrefix": {
+          "type": "string",
+          "default": "",
+          "description": "Put in front of the branch name suggested for a new task, e.g. \"feat/\" or \"yourname/\"."
+        },
+        "herdr.showResources": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show how much memory and CPU each space and tab uses (the programs started in it: the agent, its tools, a dev server), read from the system's process list every 10 seconds while the sidebar is visible. Not available on Windows yet."
         },
         "herdr.spaceOrder": {
           "type": "string",
@@ -774,6 +1039,236 @@
           "text": "\u001b]777;herdr-cockpit;bottom\u0007"
         },
         "when": "terminalFocus && herdr.terminalActive"
+      },
+      {
+        "key": "ctrl+alt+g",
+        "command": "herdr.goTo",
+        "when": "!terminalFocus"
+      },
+      {
+        "key": "ctrl+alt+g",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001b]777;herdr-cockpit;go-to\u0007"
+        },
+        "when": "terminalFocus && herdr.terminalActive"
+      },
+      {
+        "key": "ctrl+alt+a",
+        "command": "herdr.focusAttention",
+        "when": "!terminalFocus"
+      },
+      {
+        "key": "ctrl+alt+a",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001b]777;herdr-cockpit;next-attention\u0007"
+        },
+        "when": "terminalFocus && herdr.terminalActive"
+      },
+      {
+        "key": "ctrl+alt+m",
+        "command": "herdr.sendToAgent",
+        "when": "!terminalFocus && herdr.hasAgents"
+      },
+      {
+        "key": "ctrl+alt+m",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001b]777;herdr-cockpit;send\u0007"
+        },
+        "when": "terminalFocus && herdr.terminalActive"
+      },
+      {
+        "key": "ctrl+alt+s",
+        "command": "herdr.switchSpace",
+        "when": "!terminalFocus && herdr.connected"
+      },
+      {
+        "key": "ctrl+alt+s",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001b]777;herdr-cockpit;space\u0007"
+        },
+        "when": "terminalFocus && herdr.terminalActive"
+      },
+      {
+        "key": "ctrl+alt+]",
+        "command": "herdr.nextSpace",
+        "when": "!terminalFocus && herdr.connected"
+      },
+      {
+        "key": "ctrl+alt+]",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001b]777;herdr-cockpit;space-next\u0007"
+        },
+        "when": "terminalFocus && herdr.terminalActive"
+      },
+      {
+        "key": "ctrl+alt+[",
+        "command": "herdr.previousSpace",
+        "when": "!terminalFocus && herdr.connected"
+      },
+      {
+        "key": "ctrl+alt+[",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001b]777;herdr-cockpit;space-previous\u0007"
+        },
+        "when": "terminalFocus && herdr.terminalActive"
+      },
+      {
+        "key": "ctrl+alt+n",
+        "command": "herdr.newSpace",
+        "when": "!terminalFocus && herdr.connected"
+      },
+      {
+        "key": "ctrl+alt+n",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001b]777;herdr-cockpit;new-space\u0007"
+        },
+        "when": "terminalFocus && herdr.terminalActive"
+      },
+      {
+        "key": "ctrl+alt+t",
+        "command": "herdr.newTab",
+        "when": "!terminalFocus && herdr.connected"
+      },
+      {
+        "key": "ctrl+alt+t",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001b]777;herdr-cockpit;new-tab\u0007"
+        },
+        "when": "terminalFocus && herdr.terminalActive"
+      },
+      {
+        "key": "ctrl+alt+1",
+        "command": "herdr.focusTab",
+        "args": 1,
+        "when": "!terminalFocus && herdr.connected"
+      },
+      {
+        "key": "ctrl+alt+1",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001b]777;herdr-cockpit;tab-1\u0007"
+        },
+        "when": "terminalFocus && herdr.terminalActive"
+      },
+      {
+        "key": "ctrl+alt+2",
+        "command": "herdr.focusTab",
+        "args": 2,
+        "when": "!terminalFocus && herdr.connected"
+      },
+      {
+        "key": "ctrl+alt+2",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001b]777;herdr-cockpit;tab-2\u0007"
+        },
+        "when": "terminalFocus && herdr.terminalActive"
+      },
+      {
+        "key": "ctrl+alt+3",
+        "command": "herdr.focusTab",
+        "args": 3,
+        "when": "!terminalFocus && herdr.connected"
+      },
+      {
+        "key": "ctrl+alt+3",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001b]777;herdr-cockpit;tab-3\u0007"
+        },
+        "when": "terminalFocus && herdr.terminalActive"
+      },
+      {
+        "key": "ctrl+alt+4",
+        "command": "herdr.focusTab",
+        "args": 4,
+        "when": "!terminalFocus && herdr.connected"
+      },
+      {
+        "key": "ctrl+alt+4",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001b]777;herdr-cockpit;tab-4\u0007"
+        },
+        "when": "terminalFocus && herdr.terminalActive"
+      },
+      {
+        "key": "ctrl+alt+5",
+        "command": "herdr.focusTab",
+        "args": 5,
+        "when": "!terminalFocus && herdr.connected"
+      },
+      {
+        "key": "ctrl+alt+5",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001b]777;herdr-cockpit;tab-5\u0007"
+        },
+        "when": "terminalFocus && herdr.terminalActive"
+      },
+      {
+        "key": "ctrl+alt+6",
+        "command": "herdr.focusTab",
+        "args": 6,
+        "when": "!terminalFocus && herdr.connected"
+      },
+      {
+        "key": "ctrl+alt+6",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001b]777;herdr-cockpit;tab-6\u0007"
+        },
+        "when": "terminalFocus && herdr.terminalActive"
+      },
+      {
+        "key": "ctrl+alt+7",
+        "command": "herdr.focusTab",
+        "args": 7,
+        "when": "!terminalFocus && herdr.connected"
+      },
+      {
+        "key": "ctrl+alt+7",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001b]777;herdr-cockpit;tab-7\u0007"
+        },
+        "when": "terminalFocus && herdr.terminalActive"
+      },
+      {
+        "key": "ctrl+alt+8",
+        "command": "herdr.focusTab",
+        "args": 8,
+        "when": "!terminalFocus && herdr.connected"
+      },
+      {
+        "key": "ctrl+alt+8",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001b]777;herdr-cockpit;tab-8\u0007"
+        },
+        "when": "terminalFocus && herdr.terminalActive"
+      },
+      {
+        "key": "ctrl+alt+9",
+        "command": "herdr.focusTab",
+        "args": 9,
+        "when": "!terminalFocus && herdr.connected"
+      },
+      {
+        "key": "ctrl+alt+9",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001b]777;herdr-cockpit;tab-9\u0007"
+        },
+        "when": "terminalFocus && herdr.terminalActive"
       }
     ]
   },
@@ -784,7 +1279,7 @@
     "gen:icons": "node scripts/gen-agent-icons.mjs",
     "codicons": "node scripts/copy-codicons.mjs",
     "pretest": "tsc -p .",
-    "test": "node out/test/transportTest.js && node out/test/mockTest.js && node out/test/viewTest.js && node out/test/usageTest.js && node out/test/connectionTest.js && node out/test/hubTest.js && node out/test/pluginTest.js && node out/test/streamTest.js && node out/test/findTest.js && node out/test/gitTest.js",
+    "test": "node out/test/transportTest.js && node out/test/mockTest.js && node out/test/viewTest.js && node out/test/usageTest.js && node out/test/connectionTest.js && node out/test/hubTest.js && node out/test/pluginTest.js && node out/test/streamTest.js && node out/test/findTest.js && node out/test/editTest.js && node out/test/resourcesTest.js && node out/test/notesTest.js && node out/test/talkTest.js && node out/test/gitTest.js",
     "package": "npm run codicons && tsc -p . && vsce package",
     "install-local": "npm run package && code --install-extension herdr-cockpit-$npm_package_version.vsix --force",
     "lint": "eslint --no-warn-ignored src media/*.js scripts",
@@ -816,6 +1311,7 @@
     "workspace"
   ],
   "dependencies": {
+    "@xterm/addon-unicode11": "^0.9.0",
     "@xterm/headless": "^6.0.0"
   }
 }

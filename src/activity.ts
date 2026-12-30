@@ -4,6 +4,7 @@
 // Agents that need attention (blocked/done) get a short preview of their screen the same way.
 // No vscode imports (tested standalone).
 
+import { choices, type Choice } from './agentTalk';
 import type { HerdrClient } from './herdrClient';
 import type {
   AgentStatus,
@@ -26,6 +27,8 @@ export interface PaneActivity {
   failed: boolean;
   /** When this pane's output last changed, as observed by polling (epoch ms). */
   changedAt?: number;
+  /** A blocked agent's numbered answers ("1. Yes", "2. No"), when its screen ends in such a list. */
+  choices?: Choice[];
 }
 
 const SHELLS = new Set(['zsh', 'bash', 'fish', 'sh', 'dash', 'ksh', 'tcsh', 'csh', 'nu', 'pwsh', 'xonsh', 'elvish']);
@@ -198,8 +201,12 @@ export class ActivityWatcher {
         }),
       ]);
       const text = read.read.text;
-      const summary =
+      const summary: PaneActivity =
         t.kind === 'shell' ? summarizeShell(info, text) : { output: summarizeAgent(text, t.status ?? 'unknown'), failed: false };
+      if (t.kind === 'agent' && t.status === 'blocked') {
+        const offered = choices(text.split('\n'));
+        if (offered.length) summary.choices = offered;
+      }
       const prev = this.byPane.get(t.paneId);
       // The read revision isn't populated (always 0), so detect output changes by content.
       const sig = `${summary.command ?? ''}\u0000${text}`;

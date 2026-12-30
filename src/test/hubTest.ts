@@ -3,28 +3,7 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import {
-  claimant,
-  editorCli,
-  ensureHubWorkspace,
-  hubWorkspaceFile,
-  legacyHubWorkspaceFile,
-  LINK_VERSION,
-  isInsideRoots,
-  parseLink,
-  pruneClaims,
-  readClaim,
-  readEditorRecords,
-  removeClaim,
-  removeHubStatus,
-  hubOpen,
-  shouldOfferHub,
-  takePendingLink,
-  writeClaim,
-  writeEditorRecord,
-  writeHubStatus,
-  writePendingLink,
-} from '../hubFiles';
+import { claimant, editorCli, ensureHubWorkspace, hubWorkspaceFile, legacyHubWorkspaceFile, LINK_VERSION, isInsideRoots, parseLink, pruneClaims, readClaim, readEditorRecords, removeClaim, removeHubStatus, hubOpen, shouldOfferHub, takePendingLink, writeClaim, writeEditorRecord, writeHubStatus, writePendingLink, claimNotice, pruneNotices } from '../hubFiles';
 import { findTool, toolDirs } from '../tools';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hb-hub-'));
@@ -156,6 +135,22 @@ pruneClaims(home, (pid) => pid === 202);
 assert.deepStrictEqual([readClaim(sock, 'w1:p3', home), readClaim(sock, 'w1:p4', home)?.editor], [undefined, 'Cursor'], "gone windows' (and malformed) claims pruned");
 assert.strictEqual(fs.readdirSync(path.join(home, '.herdr-cockpit', 'claims')).length, 1);
 console.log('✓ pane claims: per session, who took it (newer than us, alive, not us), removed only by their owner');
+
+// ---------- one notification per agent state change, across windows ----------
+const noticeKey = `${sock}\nw1:p1\ndone\n41`;
+assert.strictEqual(claimNotice(noticeKey, home, 1_000_000), true, 'the first window shows it');
+assert.strictEqual(claimNotice(noticeKey, home, 1_000_500), false, 'the others stay quiet');
+assert.strictEqual(claimNotice(`${sock}\nw1:p1\ndone\n42`, home, 1_000_500), true, 'the next change is its own');
+const noticeDir = path.join(home, '.herdr-cockpit', 'notices');
+assert.ok(fs.readdirSync(noticeDir).every((n) => /^[0-9a-f]{24}$/.test(n)), 'markers named by a hash');
+// Herdr restarted and its counters started over: a marker from before isn't the same change.
+const old = new Date(Date.now() - 5 * 60_000);
+for (const n of fs.readdirSync(noticeDir)) fs.utimesSync(path.join(noticeDir, n), old, old);
+assert.strictEqual(claimNotice(noticeKey, home), true, 'a stale marker is replaced');
+assert.strictEqual(claimNotice(noticeKey, home), false);
+pruneNotices(home);
+assert.strictEqual(fs.readdirSync(noticeDir).length, 1, 'old markers pruned, the fresh one kept');
+console.log('✓ notifications: one window shows each agent state change');
 
 // ---------- tools ----------
 assert.strictEqual(toolDirs('/h', 'darwin')[0], '/opt/homebrew/bin');

@@ -1,10 +1,13 @@
 # Releasing
 
 1. Set `version` in `package.json` (and `plugin/herdr-plugin.toml` when the plugin changed), and turn the
-   CHANGELOG's "Unreleased" section into that version.
+   CHANGELOG's "Unreleased" section into that version: `## 0.3.3 (2027-01-05)`. That section is the release's
+   notes and the stores' changelog, so check that it and the README name every new feature and say how to use it
+   (where to click, which key, which setting).
 2. Commit, push, then tag: `git tag -a v0.2.1 -m "Herdr Cockpit v0.2.1" && git push origin v0.2.1`.
 3. The **Release** workflow tests and packages the extension, creates the GitHub release with
-   `herdr-cockpit.vsix` (the Herdr plugin downloads that name), and publishes to the stores that are set up below.
+   `herdr-cockpit.vsix` (the Herdr plugin downloads that name) and that version's CHANGELOG section as its notes,
+   and publishes to the stores that are set up below.
    Re-running it is safe: the release's files are replaced and stores skip versions they already have.
 
 Without store publishing set up, upload the `.vsix` from the release by hand: the Marketplace's

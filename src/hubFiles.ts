@@ -223,6 +223,54 @@ export function pruneClaims(home?: string, isAlive = alive) {
   }
 }
 
+/** A marker older than this is from an earlier run of Herdr (its counters start over): not the same change. */
+const NOTICE_FRESH_MS = 60_000;
+
+/**
+ * One notification per agent state change, however many editor windows are open: every window sees the change,
+ * and the first to create the marker for it shows the toast. `key` names the change (socket, pane, state and
+ * Herdr's state counter). True: this window shows it.
+ */
+export function claimNotice(key: string, home?: string, now = Date.now()): boolean {
+  const dir = path.join(hubDir(home), 'notices');
+  const file = path.join(dir, crypto.createHash('sha256').update(key).digest('hex').slice(0, 24));
+  const create = () => {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(file, String(process.pid), { flag: 'wx' });
+  };
+  try {
+    create();
+    return true;
+  } catch {
+    try {
+      if (now - fs.statSync(file).mtimeMs < NOTICE_FRESH_MS) return false;
+      fs.rmSync(file, { force: true });
+      create();
+      return true;
+    } catch {
+      return false; // another window replaced the stale marker first, or the folder can't be written
+    }
+  }
+}
+
+/** Remove old notification markers (nothing reads them after a minute). */
+export function pruneNotices(home?: string, now = Date.now()) {
+  const dir = path.join(hubDir(home), 'notices');
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const n of names) {
+    try {
+      if (now - fs.statSync(path.join(dir, n)).mtimeMs > NOTICE_FRESH_MS) fs.rmSync(path.join(dir, n), { force: true });
+    } catch {
+      // gone already
+    }
+  }
+}
+
 /**
  * Who has the pane, from this window's point of view: another live window's claim. `since` = when this window
  * took the pane: a claim older than that is from before (that window lost the pane to us since).

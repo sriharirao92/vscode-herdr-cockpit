@@ -28,7 +28,7 @@ export interface ProfileDeps extends ManageDeps {
   /** Which space a new terminal goes to; undefined when Herdr isn't reachable or none was chosen. */
   targetSpace(): Promise<Space | undefined>;
   newPty(target: () => Promise<string>): HerdrPty;
-  adopt(paneId: string, spaceId: string, term: vscode.Terminal, pty: HerdrPty, name: string): void;
+  adopt(paneId: string, spaceId: string, term: vscode.Terminal, pty: HerdrPty, name: string, startingAs?: string): void;
   /** The pane a tab shows, if it's a Herdr tab. */
   paneOf(term: vscode.Terminal | undefined): { paneId: string; spaceId: string } | undefined;
   startHerdr(): Promise<boolean>;
@@ -62,7 +62,10 @@ export function registerProfiles(deps: ProfileDeps): vscode.Disposable {
     const kind = p.pick ? await pickAgent(deps, 'New agent tab') : p.kind;
     if (p.pick && !kind) return localShell();
     const space = await deps.targetSpace();
-    if (!space) return fallback("isn't running, or no space was chosen.");
+    if (!space) {
+      deps.log(`profile ${p.id}: no space to put it in, opening a local shell`);
+      return fallback("isn't running, or no space was chosen.");
+    }
     // The tab being split, if this turns out to be a split: the active Herdr tab of the same space.
     const parent = deps.paneOf(vscode.window.activeTerminal);
     const splitOf = parent?.spaceId === space.id ? parent.paneId : undefined;
@@ -96,7 +99,7 @@ export function registerProfiles(deps: ProfileDeps): vscode.Disposable {
         term = opened.get(pty);
       }
       opened.delete(pty);
-      if (term) deps.adopt(paneId, space.id, term, pty, name);
+      if (term) deps.adopt(paneId, space.id, term, pty, name, kind);
       if (kind) startAgent(deps, paneId, kind, space.label);
       return paneId;
     });

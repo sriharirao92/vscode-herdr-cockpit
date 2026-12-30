@@ -2,9 +2,10 @@
 // `herdr terminal session control`, instead of running `herdr agent/terminal attach` in it. It handles the
 // mouse like the Herdr TUI: drag / double-click / triple-click selects and copies, the wheel scrolls Herdr's
 // scrollback, a drag held on the top or bottom row scrolls it and keeps selecting, and Backspace / Delete deletes a
-// selection on the line being typed (typing replaces it), Option+click moves the cursor there, Shift+click extends
-// the selection. Find (⌘F) searches the pane's whole history in Herdr (termFind.ts). See herdrStream.ts and
-// termScreen.ts.
+// selection in the input being typed, also in a prompt that runs over several rows (typing replaces it),
+// Option+click moves the cursor there, Shift+click extends the selection. While the button is down the tab stops
+// drawing new output, so what's being selected doesn't move under the pointer. Find (⌘F) searches the pane's whole
+// history in Herdr (termFind.ts). See herdrStream.ts, termScreen.ts and termEdit.ts.
 //
 // One client controls a pane at a time. When another one takes it over (a Cockpit window in another editor,
 // `herdr attach` in a terminal), the tab keeps showing the pane read-only (`herdr terminal session observe`) with a
@@ -13,7 +14,8 @@
 import * as vscode from 'vscode';
 import { HerdrStream, isTakenOver, StreamMode } from './herdrStream';
 import { compileQuery, findMatches, Match, offsetFor, PaneText, startAt } from './termFind';
-import { isDeleteKey, parseInput, POSTLUDE, PRELUDE, Screen, ScrollDir } from './termScreen';
+import { erase, walk, type EditPort, type EditRange } from './termEdit';
+import { type Cell, type InputToken, isDeleteKey, parseInput, POSTLUDE, PRELUDE, Screen, ScrollDir } from './termScreen';
 
 export interface BuiltinDeps {
   binary(): string;
@@ -34,6 +36,8 @@ export interface BuiltinDeps {
   onTakenOver?(paneId: string, who: string | undefined, expected: boolean): void;
   /** A Herdr socket request (find and Open Output read the pane's history). */
   request?<T = any>(method: string, params: object, timeoutMs?: number): Promise<T>;
+  /** A window shortcut pressed while this tab had the keyboard (see WINDOW_ACTIONS). */
+  windowAction?(action: WindowAction): void;
 }
 
 /**
@@ -43,8 +47,15 @@ export interface BuiltinDeps {
  */
 export const TAB_ACTIONS = ['find', 'find-next', 'find-previous', 'page-up', 'page-down', 'top', 'bottom', 'output'] as const;
 export type TabAction = (typeof TAB_ACTIONS)[number];
+/**
+ * The window's shortcuts (go to a pane, the next agent that needs you, message an agent, switch or make a space,
+ * a new tab, tab 1-9) take the same
+ * route while a Herdr tab has the keyboard: a key bound to an extension command would go to the program instead.
+ */
+export const WINDOW_ACTIONS = ['go-to', 'next-attention', 'send', 'space', 'space-next', 'space-previous', 'new-space', 'new-tab', 'tab-1', 'tab-2', 'tab-3', 'tab-4', 'tab-5', 'tab-6', 'tab-7', 'tab-8', 'tab-9'] as const;
+export type WindowAction = (typeof WINDOW_ACTIONS)[number];
 // eslint-disable-next-line no-control-regex -- the sequence is made of control characters
-const ACTION_SEQ = /\x1b\]777;herdr-cockpit;([a-z-]+)\x07/g;
+const ACTION_SEQ = /\x1b\]777;herdr-cockpit;([a-z0-9-]+)\x07/g;
 export const actionSequence = (a: TabAction) => `\x1b]777;herdr-cockpit;${a}\x07`;
 
 /** Typed text or a paste (not a control key): what replaces a selection on the line being typed. */
@@ -92,6 +103,14 @@ const AUTOSCROLL_EVERY_MS = 50;
 const AUTOSCROLL_IDLE_MS = 150;
 /** How long to wait for the frame that answers a scroll: none comes when the view can't move. */
 const SCROLL_WAIT_MS = 250;
+/** Output is held back while the left button is down; not for longer than this without the pointer moving. */
+const HOLD_IDLE_MS = 4000;
+const HOLD_MAX_BYTES = 8 * 1024 * 1024;
+/** Walking the cursor (termEdit.ts): it has come to rest when it hasn't moved for this long... */
+const CURSOR_QUIET_MS = 70;
+/** ...and the keys did nothing when it's still in place after this long. */
+const CURSOR_STUCK_MS = 450;
+const CURSOR_MAX_MS = 2500;
 
 export class HerdrPty implements vscode.Pseudoterminal {
   private readonly writer = new vscode.EventEmitter<string>();
@@ -120,6 +139,16 @@ export class HerdrPty implements vscode.Pseudoterminal {
   /** When this tab last took control (claims older than that aren't the one who took it from us). */
   private controlSince = 0;
   private resizeTimer?: NodeJS.Timeout;
+  /**
+   * Frames held back while the left button is down: an agent that keeps printing would otherwise scroll the text
+   * away from under the pointer, and the drag would end on other text than the one aimed at.
+   */
+  private held?: { frames: Buffer[]; bytes: number; mode: StreamMode; idle?: NodeJS.Timeout };
+  /** Frames being written to the model: the cursor is only read between them. */
+  private writing = 0;
+  /** The cursor is being walked through the input (termEdit.ts): what's typed meanwhile waits in `ahead`. */
+  private editing = false;
+  private ahead: InputToken[] = [];
   /** Scrolling while a drag is held on the top or bottom row. */
   private auto?: { dir: ScrollDir; since: number; timer?: NodeJS.Timeout };
   private scrollWait?: NodeJS.Timeout;
@@ -132,6 +161,9 @@ export class HerdrPty implements vscode.Pseudoterminal {
   private viewPending = 0;
   /** The last query, offered when the find bar opens again. */
   private lastQuery = '';
+  private markOpened!: () => void;
+  /** Resolves once VS Code has opened the tab (it's in place, next to the tab it was created from). */
+  readonly opened = new Promise<void>((resolve) => (this.markOpened = resolve));
 
   constructor(
     /** The pane id, or how to get it once the tab is open (create the pane then). */
@@ -142,12 +174,22 @@ export class HerdrPty implements vscode.Pseudoterminal {
     if (typeof target === 'string') this.paneId = target;
   }
 
+  /** A name set before the tab opened: VS Code only starts listening then, so it's given again on open. */
+  private wantedName?: string;
+  private isOpen = false;
+
   setName(name: string) {
+    if (!this.isOpen) this.wantedName = name;
     this.namer.fire(name);
   }
 
   open(dims: vscode.TerminalDimensions | undefined): void {
-    this.screen = new Screen(dims?.columns ?? 80, dims?.rows ?? 24);
+    this.isOpen = true;
+    this.markOpened();
+    if (this.wantedName !== undefined) this.namer.fire(this.wantedName);
+    // Measure characters like the tab does, or a selection after an emoji is a cell off.
+    const unicode = vscode.workspace.getConfiguration('terminal.integrated').get<string>('unicodeVersion') === '6' ? '6' : '11';
+    this.screen = new Screen(dims?.columns ?? 80, dims?.rows ?? 24, unicode);
     this.writer.fire(PRELUDE);
     if (typeof this.target === 'string') return this.start(this.target);
     this.target().then(
@@ -193,6 +235,7 @@ export class HerdrPty implements vscode.Pseudoterminal {
     const screen = this.screen!;
     const { cols, rows } = screen;
     this.stream?.release(); // a replaced stream's close is ignored below
+    this.dropHeld(); // the new stream starts with a full frame
     this.mode = mode;
     if (mode === 'control') {
       // Before Herdr hands it over, so the window losing it can read who took it.
@@ -202,15 +245,11 @@ export class HerdrPty implements vscode.Pseudoterminal {
     const stream: HerdrStream = new HerdrStream(this.deps.binary(), target, { cols, rows }, this.deps.env(), {
       onFrame: (bytes) => {
         if (stream !== this.stream) return;
-        this.writer.fire(bytes.toString('utf8') + (mode === 'observe' ? this.note() : ''));
-        this.queue = this.queue.then(async () => {
-          const before = screen.rowsOf();
-          const moved = await screen.write(bytes);
-          if (moved !== undefined) return this.scrolled(before, moved);
-          // The frame may have painted over the selection or the find bar: show them again.
-          if (this.find) return this.paintFind();
-          if (screen.hasSelection()) this.writer.fire(screen.paint(screen.rowsOf()));
-        });
+        const held = this.held;
+        if (!held) return this.draw(bytes, mode);
+        held.frames.push(bytes);
+        held.bytes += bytes.length;
+        if (held.bytes > HOLD_MAX_BYTES) this.release();
       },
       onClose: ({ reason, error }) => {
         if (stream === this.stream) this.onStreamClosed(reason, error);
@@ -219,26 +258,155 @@ export class HerdrPty implements vscode.Pseudoterminal {
     this.stream = stream;
   }
 
+  /** Draw a frame: on the tab, and on the model the selection is made on. */
+  private draw(bytes: Buffer, mode: StreamMode) {
+    const screen = this.screen;
+    if (!screen) return;
+    this.writer.fire(bytes.toString('utf8') + (mode === 'observe' ? this.note() : ''));
+    this.writing++;
+    this.queue = this.queue.then(async () => {
+      const before = screen.rowsOf();
+      const res = await screen.write(bytes).finally(() => this.writing--);
+      if (res.moved !== undefined) return this.scrolled(before, res.moved);
+      // The frame may have painted over the selection or the find bar: show them again.
+      if (this.find) return this.paintFind();
+      const rows = [...new Set([...(res.repaint ?? []), ...screen.rowsOf()])];
+      if (rows.length) this.writer.fire(screen.paint(rows) + (mode === 'observe' && rows.includes(screen.rows - 1) ? this.note() : ''));
+    });
+  }
+
+  /** The left button went down: hold new frames back until it's up (or the pointer rests too long). */
+  private hold() {
+    if (!this.held) this.held = { frames: [], bytes: 0, mode: this.mode };
+    clearTimeout(this.held.idle);
+    this.held.idle = setTimeout(() => this.release(), HOLD_IDLE_MS);
+  }
+  /** Draw what was held back. */
+  private release() {
+    const held = this.held;
+    if (!held) return;
+    this.dropHeld();
+    if (held.frames.length && held.mode === this.mode) this.draw(Buffer.concat(held.frames), held.mode);
+  }
+  private dropHeld() {
+    clearTimeout(this.held?.idle);
+    this.held = undefined;
+  }
+
+  /** The program's cursor has left `from` and come to rest (false: it never moved). Read between frames only. */
+  private cursorSettled(from: Cell): Promise<boolean> {
+    const screen = this.screen!;
+    return new Promise((resolve) => {
+      const t0 = Date.now();
+      let last = screen.cursor();
+      let changedAt = t0;
+      const tick = () => {
+        if (this.closedByUser || this.ended) return resolve(false);
+        const now = Date.now();
+        if (!this.writing) {
+          const c = screen.cursor();
+          if (c.x !== last.x || c.y !== last.y) [last, changedAt] = [c, now];
+          const moved = c.x !== from.x || c.y !== from.y;
+          if (moved && now - changedAt >= CURSOR_QUIET_MS) return resolve(true);
+          if (!moved && now - t0 >= CURSOR_STUCK_MS) return resolve(false);
+        }
+        if (now - t0 >= CURSOR_MAX_MS) return resolve(false);
+        setTimeout(tick, 10);
+      };
+      setTimeout(tick, 10);
+    });
+  }
+
+  /** Walk the cursor through the input being typed; what's typed meanwhile is handled after it. */
+  private async edit(work: (port: EditPort) => Promise<unknown>) {
+    const screen = this.screen!;
+    this.editing = true;
+    const port: EditPort = {
+      cursor: () => screen.cursor(),
+      charsBetween: (a, b) => screen.charsBetween(a, b),
+      send: (keys) => this.stream?.input(keys),
+      settled: (from) => this.cursorSettled(from),
+      steady: (at) =>
+        new Promise((resolve) =>
+          setTimeout(() => {
+            const c = screen.cursor();
+            resolve(!this.writing && c.x === at.x && c.y === at.y);
+          }, CURSOR_QUIET_MS * 2),
+        ),
+    };
+    try {
+      // Frames still on their way are on the model first.
+      await this.queue;
+      await work(port);
+    } catch (e) {
+      this.deps.log(`built-in terminal ${this.paneId}: editing the input failed: ${e instanceof Error ? e.message : e}`);
+    } finally {
+      this.editing = false;
+      const rest = this.ahead;
+      this.ahead = [];
+      if (rest.length && this.screen && this.stream && !this.ended && !this.closedByUser) this.tokens(this.screen, rest);
+    }
+  }
+
+  /** Delete a selection that isn't on the cursor's row (a prompt over several rows), then type `text`. */
+  private eraseFar(range: EditRange, text: string) {
+    void this.edit(async (port) => {
+      if (await erase(port, range)) {
+        if (text) this.stream?.input(text);
+      } else {
+        const screen = this.screen;
+        if (screen && !this.closedByUser) {
+          const t = screen.toast("Couldn't delete the selection here: nothing was changed", 'note');
+          this.writer.fire(t.paint);
+          clearTimeout(this.toastTimer);
+          this.toastTimer = setTimeout(() => !this.closedByUser && !this.ended && this.writer.fire(screen.paint([t.row]) + this.note()), 2500);
+        }
+      }
+    });
+  }
+
   handleInput(data: string): void {
     const screen = this.screen;
     if (!screen || !this.stream || this.ended) return;
     const actions: string[] = [];
     data = data.replace(ACTION_SEQ, (_, a: string) => (actions.push(a), ''));
-    for (const a of actions) if ((TAB_ACTIONS as readonly string[]).includes(a)) this.action(a as TabAction);
+    for (const a of actions) {
+      if ((TAB_ACTIONS as readonly string[]).includes(a)) this.action(a as TabAction);
+      else if ((WINDOW_ACTIONS as readonly string[]).includes(a)) this.deps.windowAction?.(a as WindowAction);
+    }
     if (!data) return;
     if (this.mode === 'observe') return this.observeInput(screen, data);
     if (this.find) return this.findInput(screen, data);
-    for (const t of parseInput(data)) {
+    const tokens = parseInput(data);
+    // The cursor is being walked through the input: keys in between would land in the middle of that.
+    if (this.editing) return void this.ahead.push(...tokens);
+    this.tokens(screen, tokens);
+  }
+
+  private tokens(screen: Screen, tokens: InputToken[]) {
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i];
+      if (!this.stream) return;
+      if (this.editing) return void this.ahead.push(...tokens.slice(i));
       if (t.kind === 'data') {
-        // Backspace / Delete on a selection in the line being typed deletes it; typing replaces it.
+        this.release();
+        // Backspace / Delete on a selection in the input being typed deletes it; typing replaces it.
         const typed = isTyped(t.text);
-        const keys = screen.hasSelection() && (typed || isDeleteKey(t.text)) ? screen.deleteKeys() : undefined;
+        const wanted = screen.hasSelection() && (typed || isDeleteKey(t.text));
+        const keys = wanted ? screen.deleteKeys() : undefined;
+        // Not on the cursor's row (a prompt over several rows): the cursor has to be walked there.
+        const far = wanted && !keys ? screen.farSelection() : undefined;
         this.stopAutoScroll();
         if (screen.hasSelection()) this.writer.fire(screen.paint(screen.clearSelection()));
+        screen.inputSent();
+        if (far) {
+          this.eraseFar(far, typed ? t.text : '');
+          continue; // the rest waits in `ahead`
+        }
         const out = keys ? keys + (typed ? t.text : '') : t.text;
         this.soon(() => this.stream?.input(out));
-        screen.inputSent();
       } else if (t.wheel) {
+        this.release();
         this.stopAutoScroll();
         if (screen.hasSelection()) this.writer.fire(screen.paint(screen.clearSelection()));
         screen.wheel(t.wheel);
@@ -249,21 +417,34 @@ export class HerdrPty implements vscode.Pseudoterminal {
         // so buttons in mouse-aware programs (Kiro) work. Herdr drops it for programs without the mouse.
         if (!t.release && !t.motion) this.press = { x: t.x, y: t.y, moved: false };
         else if (t.motion && this.press) this.press.moved = true;
+        // What's on screen stays put while the button is down.
+        if (!t.release) this.hold();
         const r = screen.mouse(t);
         if (r.repaint.length) this.writer.fire(screen.paint(r.repaint));
         if (r.copy) this.copied(r.copy);
         this.autoScroll(screen);
-        // Option+click on the line being typed moves the cursor there.
-        const move = t.release && t.alt && this.press && !this.press.moved && !r.copy ? screen.moveKeys(t.x, t.y) : undefined;
+        // Option+click in the input being typed moves the cursor there.
+        const plain = t.release && this.press && !this.press.moved && !r.copy;
+        const move = plain && t.alt ? screen.moveKeys(t.x, t.y) : undefined;
+        const far = plain && t.alt && !move ? screen.farMove(t.x, t.y) : undefined;
         if (move) {
           this.soon(() => this.stream?.input(move));
           screen.inputSent();
-        } else if (t.release && this.press && !this.press.moved && !r.copy) {
+        } else if (far) {
+          screen.inputSent();
+          void this.edit(async (port) => {
+            const origin = port.cursor();
+            if ((await walk(port, far.to, far.alt)) === undefined) await walk(port, origin);
+          });
+        } else if (plain) {
           const mods = (t.shift ? 1 : 0) | (t.ctrl ? 2 : 0) | (t.alt ? 4 : 0);
-          this.stream.mouse('down', 'left', this.press.x, this.press.y, mods);
+          this.stream.mouse('down', 'left', this.press!.x, this.press!.y, mods);
           this.stream.mouse('up', 'left', t.x, t.y, mods);
         }
-        if (t.release) this.press = undefined;
+        if (t.release) {
+          this.press = undefined;
+          this.release();
+        }
       } else if ((t.button === 1 || t.button === 2) && !t.motion) {
         const mods = (t.shift ? 1 : 0) | (t.ctrl ? 2 : 0) | (t.alt ? 4 : 0);
         this.stream.mouse(t.release ? 'up' : 'down', t.button === 1 ? 'middle' : 'right', t.x, t.y, mods);
@@ -277,6 +458,7 @@ export class HerdrPty implements vscode.Pseudoterminal {
     if (dir === this.auto?.dir) return;
     this.stopAutoScroll();
     if (!dir) return;
+    this.release(); // scrolling is seen in the frames
     const auto: { dir: ScrollDir; since: number; timer?: NodeJS.Timeout } = { dir, since: Date.now() };
     this.auto = auto;
     auto.timer = setTimeout(() => this.autoTick(auto), AUTOSCROLL_DELAY_MS);
@@ -421,10 +603,12 @@ export class HerdrPty implements vscode.Pseudoterminal {
           const v = f.view;
           if (v) void this.scrollTo(f, Math.min(v.max_offset_from_bottom, Math.max(0, v.offset_from_bottom + (t.wheel === 'up' ? WHEEL_LINES : -WHEEL_LINES))));
         } else if (t.button === 0) {
+          if (!t.release) this.hold();
           const r = screen.mouse(t);
           if (r.repaint.length) this.writer.fire(screen.paint(r.repaint));
           if (r.copy) this.copied(r.copy);
           this.autoScroll(screen);
+          if (t.release) this.release();
         }
         continue;
       }
@@ -658,9 +842,11 @@ export class HerdrPty implements vscode.Pseudoterminal {
     for (const t of parseInput(data)) {
       if (t.kind === 'data') return this.takeBack();
       if (t.button !== 0 || t.wheel) continue; // the wheel scrolls Herdr's scrollback: only a controller can
+      if (!t.release) this.hold();
       const r = screen.mouse(t);
       if (r.repaint.length) this.writer.fire(screen.paint(r.repaint) + (r.repaint.includes(screen.rows - 1) ? this.note() : ''));
       if (r.copy) this.copied(r.copy);
+      if (t.release) this.release();
     }
   }
 
@@ -680,6 +866,7 @@ export class HerdrPty implements vscode.Pseudoterminal {
   }
 
   setDimensions(dims: vscode.TerminalDimensions): void {
+    this.dropHeld(); // drawn for the old size; a full frame follows
     this.screen?.resize(dims.columns, dims.rows);
     if (this.mode === 'control') return this.stream?.resize(dims.columns, dims.rows); // Herdr answers with a full frame
     // An observer draws at the size it started with: start a new one (after the resize settles).
@@ -689,9 +876,20 @@ export class HerdrPty implements vscode.Pseudoterminal {
     }, 150);
   }
 
+  /**
+   * Let go of the pane because another tab of this window is about to show it (a tab is replaced to change its
+   * icon). The tab stays as it is until it's disposed.
+   */
+  retire() {
+    this.close();
+  }
+
   close(): void {
+    // Retired tabs are closed a second time when VS Code disposes them; by then the claim is the new tab's.
+    if (this.closedByUser) return;
     this.closedByUser = true;
     this.stopAutoScroll();
+    this.dropHeld();
     clearTimeout(this.find?.timer);
     this.find = undefined;
     clearTimeout(this.scrollWait);

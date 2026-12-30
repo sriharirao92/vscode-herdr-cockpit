@@ -148,6 +148,16 @@ button.stat:hover { background: color-mix(in srgb, var(--c) 26%, transparent); }
 .space-meta .muted { color: var(--muted); }
 .space-meta .sync { color: var(--vscode-textLink-foreground); font-weight: 600; }
 .space-meta .clean { color: var(--vscode-gitDecoration-addedResourceForeground, var(--st-done)); }
+/* What the space's tabs use (memory, CPU): a quiet figure that lists it by tab when clicked. */
+.space-meta .res {
+  appearance: none; border: 0; background: none; padding: 0 3px; margin: 0 -3px; border-radius: 4px;
+  font: inherit; color: var(--muted); cursor: pointer; font-variant-numeric: tabular-nums;
+}
+.space-meta .res:hover { background: var(--hover); color: var(--fg); }
+.space-meta .res:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+.chip.res { font-variant-numeric: tabular-nums; }
+.pin { flex: none; display: inline-grid; place-items: center; color: var(--muted); }
+.pin .codicon { font-size: 12px; }
 /* Working-tree state doubles as the Review button. */
 .space-meta .changes {
   display: inline-flex; align-items: center; gap: 8px;
@@ -167,6 +177,7 @@ button.stat:hover { background: color-mix(in srgb, var(--c) 26%, transparent); }
   padding-left: 7px; border-left: 1px solid var(--card-border);
 }
 .space-meta .changes .review .codicon { font-size: 12px; }
+.space-meta .changes .review.solo { padding-left: 0; border-left: 0; }
 
 .space-body { padding: 0 6px 6px; display: none; }
 .space.open .space-body { display: block; }
@@ -241,9 +252,45 @@ button.stat:hover { background: color-mix(in srgb, var(--c) 26%, transparent); }
   white-space: nowrap;
 }
 .state .t { font-weight: 400; opacity: .85; font-variant-numeric: tabular-nums; }
+/* The pane's number, also on its terminal tab. */
+.num {
+  flex: none; min-width: 17px; padding: 0 4px; border-radius: 4px;
+  font-size: 11px; line-height: 16px; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums;
+  color: var(--fg); background: color-mix(in srgb, var(--fg) 11%, transparent);
+}
+.attention .num, .row.herdr-focused .num { background: color-mix(in srgb, var(--c, var(--fg)) 22%, transparent); }
 .state .codicon { font-size: 11px; }
 .sub { margin-top: 1px; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row.open .sub { white-space: normal; color: var(--fg); opacity: .85; }
+/* Answering a blocked agent: its numbered choices. */
+.answers { display: flex; flex-direction: column; gap: 3px; margin-top: 5px; }
+.answer {
+  display: flex; align-items: baseline; gap: 6px; width: 100%; padding: 3px 7px; text-align: left; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--c, var(--fg)) 35%, transparent); border-radius: 5px;
+  background: color-mix(in srgb, var(--c, var(--fg)) 8%, transparent);
+}
+.answer:hover:not(:disabled) { background: color-mix(in srgb, var(--c, var(--fg)) 20%, transparent); }
+.answer:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+.answer:disabled { opacity: .5; cursor: default; }
+.answer .k { flex: none; min-width: 14px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--c, var(--fg)); }
+.answer .l { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A message for the agent. */
+.reply { display: flex; align-items: center; gap: 2px; margin-top: 5px; cursor: default; }
+.reply-in {
+  flex: 1; min-width: 0; padding: 3px 6px; font: inherit; border-radius: 4px;
+  color: var(--vscode-input-foreground); background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--card-border));
+}
+.reply-in::placeholder { color: var(--vscode-input-placeholderForeground); }
+.reply-in:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+/* What the agent was last asked. */
+.sub.ask .sigil { margin-right: 5px; font-weight: 700; color: var(--vscode-textLink-foreground); }
+.row.open .sub.ask { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
+.topic {
+  display: flex; align-items: center; gap: 4px; margin-top: 3px;
+  font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.topic .codicon { font-size: 11px; flex: none; }
 .headline {
   margin-top: 3px; font-size: 11.5px; color: var(--muted);
   display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden;

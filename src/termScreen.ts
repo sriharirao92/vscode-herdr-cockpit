@@ -8,6 +8,7 @@
 // Backspace / Delete deletes a selection on the line being typed.
 import { Terminal } from '@xterm/headless';
 import type { IBufferCell, IBufferLine } from '@xterm/headless';
+import { Unicode11Addon } from '@xterm/addon-unicode11';
 
 const ESC = '\x1b';
 
@@ -76,6 +77,33 @@ const WORD_BREAK = /[\s()[\]{}<>'"`|│,;]/;
 
 export type ScrollDir = 'up' | 'down';
 
+/** What a frame did to the view: `moved` answers a scroll we sent; `repaint` lists rows whose selection changed. */
+export interface FrameResult {
+  moved?: number;
+  repaint?: number[];
+}
+
+/**
+ * The rows of the input being typed (see Screen.inputBlock). `box`: an agent's prompt between two rules, its
+ * text starting at column `col` on every row (after "❯ " on the first, indented the same on the others).
+ * `wrap`: a line that ran over the edge of the terminal (a shell): every cell of the later rows is text.
+ */
+export interface InputBlock {
+  top: number;
+  bottom: number;
+  mode: 'box' | 'wrap';
+  col: number;
+}
+
+/** Mostly a horizontal rule: the line an agent draws above and below its input. */
+const isRule = (text: string) => {
+  const t = text.trim();
+  if (t.length < 8) return false;
+  let rule = 0;
+  for (const ch of t) if ('─━═╌╍┄┅┈┉╭╮╰╯┌┐└┘├┤'.includes(ch)) rule++;
+  return rule >= t.length * 0.6;
+};
+
 /** Keys that delete the selection when it's on the line being typed. */
 export const isDeleteKey = (text: string) => text === '\x7f' || text === '\b' || text === `${ESC}[3~`;
 
@@ -98,20 +126,80 @@ export class Screen {
   /** Find matches on screen (viewport rows), drawn highlighted; `current` is the one the find bar is on. */
   private marks: { y: number; from: number; to: number; current: boolean }[] = [];
 
-  constructor(cols: number, rows: number) {
+  /**
+   * `unicode`: how wide characters are measured, the editor's `terminal.integrated.unicodeVersion` ("11" unless
+   * the user changed it). It has to match the tab: with the older tables an emoji is one cell here and two in the
+   * tab, and everything after it on its row is selected one cell off (seen with agents that print ✅ and 🚀).
+   */
+  constructor(cols: number, rows: number, unicode: '6' | '11' = '11') {
     this.term = new Terminal({ cols, rows, allowProposedApi: true, scrollback: 0 });
+    if (unicode === '11') {
+      this.term.loadAddon(new Unicode11Addon());
+      this.term.unicode.activeVersion = '11';
+    }
     this.term.write(PRELUDE);
   }
 
-  /** Write a frame. Resolves with how many lines the view moved when it's the answer to a scroll. */
-  write(data: Buffer | string): Promise<number | undefined> {
+  /**
+   * Write a frame. `moved`: how many lines the view moved, when it's the answer to a scroll we sent. `repaint`:
+   * rows to draw again because the selection followed its text (the program printed and the rows moved up) or
+   * was dropped (its text changed under it).
+   */
+  write(data: Buffer | string): Promise<FrameResult> {
+    const before = !this.pending && this.anchor ? this.visibleText() : undefined;
+    const rowsBefore = before ? this.rowsOf() : [];
     return new Promise((r) =>
       this.term.write(data, () => {
         const moved = this.settle();
+        const repaint = moved === undefined && before ? this.follow(before, rowsBefore) : undefined;
         this.keep();
-        r(moved);
+        r({ moved, repaint });
       }),
     );
+  }
+
+  /**
+   * The rows changed while there's a selection and no scroll of ours is on its way: the program printed. When the
+   * selected text is found again a few rows up (or down), the selection moves with it; when it isn't, a finished
+   * selection is dropped: it's already on the clipboard, and what's highlighted wouldn't be what was selected.
+   */
+  private follow(before: string[], rowsBefore: number[]): number[] | undefined {
+    const now = this.visibleText();
+    const n = this.rows;
+    // While a drag hasn't moved yet there's only its anchor.
+    const ys = rowsBefore.length ? rowsBefore : this.anchor && !this.head ? [this.anchor.r + this.offset].filter((y) => y >= 0 && y < n) : [];
+    if (!ys.length || ys.every((y) => now[y] === before[y])) return;
+    const inView = (y: number) => y >= 0 && y < n;
+    let best: { k: number; own: number; all: number } | undefined;
+    for (let k = -(n - 1); k < n; k++) {
+      if (!k) continue;
+      // Selected rows that are still on screen must be where the shift says; the others scrolled away.
+      let own = 0;
+      let wrong = false;
+      for (const y of ys) {
+        if (!before[y].trim() || !inView(y + k)) continue;
+        if (now[y + k] === before[y]) own++;
+        else wrong = true;
+      }
+      if (wrong) continue;
+      let all = 0;
+      for (let y = 0; y < n; y++) if (inView(y + k) && before[y].trim() && now[y + k] === before[y]) all++;
+      // Rows that left the screen can't be checked: then most of the screen has to agree.
+      if (!own && all < Math.max(3, Math.floor(n / 3))) continue;
+      if (!best || own > best.own || (own === best.own && (all > best.all || (all === best.all && Math.abs(k) < Math.abs(best.k))))) best = { k, own, all };
+    }
+    if (best) {
+      this.offset += best.k;
+      // The pointer hasn't moved: the end being dragged stays under it.
+      if (this.selecting && this.head && this.headY !== undefined) this.head = { x: this.head.x, r: this.headY - this.offset };
+      const rows = [...new Set([...rowsBefore, ...this.rowsOf()])];
+      // Scrolled out of sight: a finished selection has nothing left to show (it was copied when it was made).
+      if (!this.selecting && !this.rowsOf().length) this.clearSelection();
+      return rows;
+    }
+    if (this.selecting) return; // still being dragged: it ends where the pointer is let go
+    this.clearSelection();
+    return rowsBefore;
   }
   resize(cols: number, rows: number) {
     this.clearSelection();
@@ -324,6 +412,199 @@ export class Screen {
     return out;
   }
 
+  /** Where the program's cursor is on screen. */
+  cursor(): Cell {
+    const b = this.term.buffer.active;
+    return { x: b.cursorX, y: b.cursorY };
+  }
+
+  /** The first and last cell with text on a row (-1 for a blank row). */
+  private textSpan(y: number): { first: number; last: number } {
+    const line = this.line(y);
+    const cell = this.term.buffer.active.getNullCell();
+    let first = -1;
+    let last = -1;
+    if (line)
+      for (let x = 0; x < this.cols; x++)
+        if ((line.getCell(x, cell)?.getChars() ?? '').trim()) {
+          if (first < 0) first = x;
+          last = x;
+        }
+    return { first, last };
+  }
+  /** Characters in cells [from, to) of a row (a wide character is one). */
+  private charsIn(y: number, from: number, to: number): number {
+    const line = this.line(y);
+    if (!line) return 0;
+    const cell = this.term.buffer.active.getNullCell();
+    let n = 0;
+    for (let x = Math.max(0, from); x < Math.min(to, this.cols); x++) if ((line.getCell(x, cell)?.getWidth() ?? 1) > 0) n++;
+    return n;
+  }
+
+  /**
+   * The rows of the input being typed, around the cursor: between the rules an agent draws above and below its
+   * input (Claude Code), else the rows of a line that wrapped at the edge of the terminal (a shell). Undefined
+   * while the view is scrolled back.
+   */
+  inputBlock(): InputBlock | undefined {
+    if (!this.live || this.pending) return;
+    const text = this.visibleText();
+    const cy = this.term.buffer.active.cursorY;
+    if (cy < 0 || cy >= this.rows || isRule(text[cy])) return;
+    const MAX = 40;
+    let up = -1;
+    for (let y = cy - 1; y >= Math.max(0, cy - MAX); y--)
+      if (isRule(text[y])) {
+        up = y;
+        break;
+      }
+    let down = -1;
+    for (let y = cy + 1; y < Math.min(this.rows, cy + MAX); y++)
+      if (isRule(text[y])) {
+        down = y;
+        break;
+      }
+    if (up >= 0 && down >= 0 && down - up > 1) {
+      // Where the text starts: after a one-character prompt mark and a space ("❯ ", "> "), if there is one.
+      const top = up + 1;
+      const first = this.borderless(top);
+      const line = this.line(top);
+      const cell = this.term.buffer.active.getNullCell();
+      const ch = (x: number) => (x < this.cols ? (line?.getCell(x, cell)?.getChars() ?? '') : '');
+      let col = Math.max(0, first.first);
+      if (first.first >= 0 && !/[\p{L}\p{N}]/u.test(ch(first.first)) && !ch(first.first + 1).trim() && ch(first.first + 2).trim()) col = first.first + 2;
+      return { top, bottom: down - 1, mode: 'box', col };
+    }
+    // No box: rows joined by wrapping at the last column (which may hold a space). A row of output that happens
+    // to be that long is taken in too; walking the cursor (termEdit.ts) then finds it can't go there.
+    const full = (y: number) => this.textSpan(y).last >= this.cols - 2;
+    let top = cy;
+    while (top > 0 && cy - top < MAX && full(top - 1)) top--;
+    let bottom = cy;
+    while (bottom < this.rows - 1 && bottom - cy < MAX && full(bottom)) bottom++;
+    return { top, bottom, mode: 'wrap', col: 0 };
+  }
+
+  /** A row's text without a box's side borders. */
+  private borderless(y: number): { first: number; last: number } {
+    const span = this.textSpan(y);
+    const line = this.line(y);
+    if (span.first < 0 || !line) return span;
+    const cell = this.term.buffer.active.getNullCell();
+    const side = (x: number) => '│┃║|'.includes(line.getCell(x, cell)?.getChars() || ' ');
+    let { first, last } = span;
+    if (side(first) && side(last) && last > first) {
+      first++;
+      last--;
+      while (first <= last && !(line.getCell(first, cell)?.getChars() ?? '').trim()) first++;
+      while (last >= first && !(line.getCell(last, cell)?.getChars() ?? '').trim()) last--;
+      if (first > last) return { first: -1, last: -1 };
+    }
+    return { first, last };
+  }
+
+  /**
+   * The cells of a row of the input that hold its text. Blank cells in front are indentation in a box (up to
+   * where the text starts) and text in a wrapped line; blank cells behind can't be told from nothing.
+   */
+  private inputSpan(y: number, block: InputBlock): { first: number; last: number } {
+    if (block.mode === 'wrap') {
+      const span = this.textSpan(y);
+      return span.first < 0 ? span : { first: y === block.top ? span.first : 0, last: span.last };
+    }
+    const span = this.borderless(y);
+    if (span.first < 0) return span;
+    return { first: y === block.top ? Math.max(span.first, Math.min(block.col, span.last)) : Math.min(span.first, block.col), last: span.last };
+  }
+
+  /**
+   * At least how many characters lie between two cells of the input, in reading order (negative: `to` is before
+   * `from`). Exact on one row. Across rows it counts only the text that's certainly there: whether a row break
+   * stands for a character (a space, a newline) or for none (the line just wrapped) can't be seen on screen.
+   * A lower bound never carries the cursor past where it should go.
+   */
+  charsBetween(from: Cell, to: Cell): number {
+    if (from.y === to.y) return to.x >= from.x ? this.charsIn(from.y, from.x, to.x) : -this.charsIn(from.y, to.x, from.x);
+    if (to.y < from.y) return -this.charsBetween(to, from);
+    const block = this.inputBlock();
+    const span = (y: number) => (block && y >= block.top && y <= block.bottom ? this.inputSpan(y, block) : this.textSpan(y));
+    const a = span(from.y);
+    let n = a.last >= from.x ? this.charsIn(from.y, from.x, a.last + 1) : 0;
+    for (let y = from.y + 1; y < to.y; y++) {
+      const s = span(y);
+      if (s.first >= 0) n += this.charsIn(y, s.first, s.last + 1);
+    }
+    const b = span(to.y);
+    if (b.first >= 0 && to.x > b.first) n += this.charsIn(to.y, b.first, to.x);
+    return n;
+  }
+
+  /**
+   * A selection in the input being typed that isn't on the cursor's row, or spans rows, as a range the cursor
+   * can be walked to (termEdit.ts). Its length is only given when certain (one row).
+   *
+   * A position at the very edge has no cell of its own: after the last column of a full row the cursor shows on
+   * that column or at the start of the next row, like the position before it. So the range then names a cell a
+   * character or two to the left that can't be mistaken, and how many characters to step from there.
+   */
+  farSelection(): { start: Cell; startAlt?: Cell; startBack?: number; after: Cell; afterAlt?: Cell; afterSteps?: number; chars?: number } | undefined {
+    const r = this.range();
+    const block = this.inputBlock();
+    if (!r || !block || this.selecting) return;
+    const sy = r.start.r + this.offset;
+    const ey = r.end.r + this.offset;
+    if (sy < block.top || ey > block.bottom) return;
+    const b = this.term.buffer.active;
+    if (sy === ey && sy === b.cursorY) return; // the cursor's own row: deleteKeys
+    const width = (x: number, y: number) => this.line(y)?.getCell(x, b.getNullCell())?.getWidth() ?? 1;
+    /** The cell the character before the one at `x` starts on (-1: none on this row). */
+    const charBefore = (x: number, y: number, first: number) => {
+      let p = x - 1;
+      if (p >= 0 && width(p, y) === 0) p--;
+      return p >= first ? p : -1;
+    };
+    const s = this.inputSpan(sy, block);
+    const e = this.inputSpan(ey, block);
+    if (s.first < 0 || e.first < 0) return;
+    let sx = Math.max(r.start.x, s.first);
+    if (sx > 0 && width(sx, sy) === 0) sx--;
+    let ex = Math.min(r.end.x, e.last);
+    if (ex > 0 && width(ex, ey) === 0) ex--; // half of a wide character: the cell it starts on
+    if (sx > s.last || (sy === ey && ex < sx)) return;
+    const ax = ex + Math.max(1, width(ex, ey));
+    const chars = sy === ey ? this.charsIn(sy, sx, ax) : undefined;
+
+    let after: Cell = { x: ax, y: ey };
+    let afterAlt: Cell | undefined;
+    let afterSteps: number | undefined;
+    if (ax >= this.cols) {
+      const one = charBefore(ex, ey, e.first);
+      if (one < 0) return;
+      after = { x: one, y: ey };
+      afterSteps = 2;
+    } else if (ex >= e.last) {
+      // The end of a row and the start of the next can be one position (a wrapped line), shown in either place.
+      const next = ey < block.bottom ? this.inputSpan(ey + 1, block) : undefined;
+      if (next && next.first >= 0) afterAlt = { x: next.first, y: ey + 1 };
+    }
+
+    let start: Cell = { x: sx, y: sy };
+    let startAlt: Cell | undefined;
+    let startBack: number | undefined;
+    if (sx + Math.max(1, width(sx, sy)) >= this.cols) {
+      const one = charBefore(sx, sy, s.first);
+      if (one >= 0) {
+        start = { x: one, y: sy };
+        startBack = 1;
+      }
+    } else if (sx === s.first && sy > block.top) {
+      const prev = this.inputSpan(sy - 1, block);
+      if (prev.last >= 0) startAlt = { x: Math.min(prev.last + 1, this.cols - 1), y: sy - 1 };
+    }
+    return { start, startAlt, startBack, after, afterAlt, afterSteps, chars };
+  }
+
   /**
    * The keys that delete the selection, when it's on the line being typed (the cursor's row, live screen):
    * move the cursor to the selection's end, then one Backspace per character. Shells and agents (Claude Code,
@@ -379,6 +660,20 @@ export class Screen {
     for (let i = Math.min(to, cx); i < Math.max(to, cx); i++) if (width(i) > 0) n++;
     if (!n) return;
     return (to > cx ? `${ESC}[C` : `${ESC}[D`).repeat(n);
+  }
+
+  /**
+   * Option+click on another row of the input being typed: the cell to walk the cursor to (termEdit.ts), and the
+   * same position as it may show at the start of the next row.
+   */
+  farMove(x: number, y: number): { to: Cell; alt?: Cell } | undefined {
+    const block = this.inputBlock();
+    if (!block || y < block.top || y > block.bottom || y === this.term.buffer.active.cursorY) return;
+    const span = this.inputSpan(y, block);
+    if (span.first < 0) return;
+    const to = { x: Math.min(Math.max(x, span.first), Math.min(span.last + 1, this.cols - 1)), y };
+    const next = y < block.bottom ? this.inputSpan(y + 1, block) : undefined;
+    return { to, alt: to.x > span.last && next && next.first >= 0 ? { x: next.first, y: y + 1 } : undefined };
   }
 
   private wordAt(c: Cell): { start: Pos; end: Pos } {

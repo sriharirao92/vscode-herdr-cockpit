@@ -4,7 +4,8 @@ import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as assert from 'assert';
-import { HerdrClient, HerdrError, DEFAULT_SUBSCRIPTIONS, subscriptionsFor } from '../herdrClient';
+import { HerdrClient, HerdrError, DEFAULT_SUBSCRIPTIONS, listSessions, subscriptionsFor } from '../herdrClient';
+import { answerChoice, choices, choicesKey } from '../agentTalk';
 import { normalize } from '../model';
 import { ActivityWatcher } from '../activity';
 import { HerdrActions, agentName, agentSlug, agentTitle } from '../herdrActions';
@@ -48,6 +49,8 @@ const snapA = snap({
 
 const snapshot = snapA;
 let reads = 0;
+/** What `pane.read` answers for a pane, when a test sets it. */
+const screens: Record<string, string> = {};
 let busyStarts = 2;
 /** Requests the mock received for the create/rename/close methods, in order. */
 const calls: { method: string; params: any }[] = [];
@@ -81,8 +84,27 @@ const server = net.createServer((c) => {
           assert.ok(['recent_unwrapped', 'detection'].includes(req.params.source));
           reply({ result: { type: 'pane_read', read: {
             pane_id: req.params.pane_id, workspace_id: 'w1', tab_id: 'w1:t1', source: req.params.source, format: 'text',
-            revision: 0, truncated: false, text: `GET / 200\nGET /x 500 Internal Server Error\n${reads++}`,
+            revision: 0, truncated: false, text: screens[req.params.pane_id] ?? `GET / 200\nGET /x 500 Internal Server Error\n${reads++}`,
           } } });
+          break;
+        // Talking to agents. Like herdr 0.9.5: a prompt only goes to an agent, and not to a blocked one;
+        // keys reach a blocked agent; an unknown key name is refused.
+        case 'agent.prompt': {
+          calls.push(req);
+          const a = snapshot.snapshot.agents.find((x) => x.pane_id === req.params.target);
+          if (!a) reply({ error: { code: 'agent_not_found', message: `agent target ${req.params.target} not found` } });
+          else if (a.agent_status === 'blocked') reply({ error: { code: 'agent_blocked', message: `agent ${req.params.target} is blocked and requires interactive input` } });
+          else reply({ result: { type: 'agent_info', agent: a } });
+          break;
+        }
+        case 'agent.send_keys':
+          calls.push(req);
+          if (req.params.keys.some((k: string) => !/^([0-9a-z]|Enter|Escape|Tab|Up|Down)$/.test(k))) reply({ error: { code: 'invalid_key', message: 'unsupported key' } });
+          else reply({ result: { type: 'ok' } });
+          break;
+        case 'pane.send_text':
+          calls.push(req);
+          reply({ result: { type: 'ok' } });
           break;
         case 'workspace.create':
           calls.push(req);
@@ -279,6 +301,70 @@ async function main() {
   assert.deepStrictEqual([agentName('claude', []), agentName('claude', ['claude', 'claude-2']), agentName('Mastra Code', [])], ['claude', 'claude-3', 'mastra-code']);
   assert.deepStrictEqual(['Reviewer Bot', '  2nd try!', 'ok_name-1', '???', 'É'].map(agentSlug), ['reviewer-bot', 'nd-try', 'ok_name-1', undefined, undefined]);
   console.log('✓ create space/tab/worktree, start agent, rename, close');
+
+  // 3d. talking to agents: a prompt, a reference left in the input box, keys, reading the screen
+  calls.length = 0;
+  const anAgent = snapshot.snapshot.agents[0];
+  const aShell = snapshot.snapshot.panes.find((p) => !p.agent)!;
+  await actions.promptAgent(anAgent.pane_id, 'src/a.ts:3-9: why is this slow?');
+  await assert.rejects(actions.promptAgent(aShell.pane_id, 'ls'), (e: any) => e.code === 'agent_not_found', "a prompt can't be typed into a shell");
+  await actions.typeText(anAgent.pane_id, 'src/a.ts:3-9 ');
+  await actions.sendKeys(anAgent.pane_id, ['2']);
+  await assert.rejects(actions.sendKeys(anAgent.pane_id, ['NotAKey']), (e: any) => e.code === 'invalid_key');
+  assert.deepStrictEqual(
+    calls.map((c) => [c.method, c.params]),
+    [
+      ['agent.prompt', { target: anAgent.pane_id, text: 'src/a.ts:3-9: why is this slow?' }],
+      ['agent.prompt', { target: aShell.pane_id, text: 'ls' }],
+      ['pane.send_text', { pane_id: anAgent.pane_id, text: 'src/a.ts:3-9 ' }],
+      ['agent.send_keys', { target: anAgent.pane_id, keys: ['2'] }],
+      ['agent.send_keys', { target: anAgent.pane_id, keys: ['NotAKey'] }],
+    ],
+  );
+  // Answering a blocked agent from the sidebar: only its numbered answer is pressed, and only if the agent is
+  // still blocked on the list the button was drawn from.
+  const question = ['Bash command', '  npm test', 'Do you want to proceed?', '❯ 1. Yes', "  2. Yes, and don't ask again", '  3. No'];
+  screens[anAgent.pane_id] = question.join('\n');
+  assert.deepStrictEqual(await actions.readScreen(anAgent.pane_id), question);
+  const shown = choicesKey(choices(question));
+  const io = (status: string) => ({ status: async () => status, readScreen: () => actions.readScreen(anAgent.pane_id), sendKeys: (keys: string[]) => actions.sendKeys(anAgent.pane_id, keys) });
+  calls.length = 0;
+  assert.strictEqual(await answerChoice(io('blocked'), '3', shown), 'sent');
+  assert.deepStrictEqual(calls.map((c) => [c.method, c.params.keys]), [['agent.send_keys', ['3']]], 'the number alone: no Enter');
+  calls.length = 0;
+  assert.strictEqual(await answerChoice(io('working'), '1', shown), 'not-blocked', 'answered meanwhile: nothing pressed');
+  screens[anAgent.pane_id] = ['Edit file', 'Do you want to make this edit?', '❯ 1. Yes', '  2. No'].join('\n');
+  assert.strictEqual(await answerChoice(io('blocked'), '1', shown), 'changed', 'another question now: "1" would approve something else');
+  assert.strictEqual(await answerChoice(io('blocked'), '9', choicesKey(choices(['1. Yes', '2. No']))), 'changed', 'not one of its answers');
+  screens[anAgent.pane_id] = 'thinking…';
+  assert.strictEqual(await answerChoice(io('blocked'), '1', shown), 'changed', 'no question on screen');
+  assert.strictEqual(await answerChoice(io('blocked'), '1', ''), 'changed', 'nothing to compare with');
+  assert.deepStrictEqual(calls, [], 'none of these pressed a key');
+  // The sidebar gets the choices from the same read (the preview keeps only the last lines).
+  screens[anAgent.pane_id] = question.join('\n');
+  const asking = new ActivityWatcher(client);
+  await asking.poll([{ paneId: anAgent.pane_id, kind: 'agent', status: 'blocked' }]);
+  assert.deepStrictEqual(asking.get(anAgent.pane_id)?.choices?.map((c) => c.key), ['1', '2', '3']);
+  await asking.poll([{ paneId: anAgent.pane_id, kind: 'agent', status: 'idle' }]);
+  assert.strictEqual(asking.get(anAgent.pane_id)?.choices, undefined, 'a list on an agent that is not blocked is not a question');
+  delete screens[anAgent.pane_id];
+  console.log('✓ talking to agents: prompt, reference, keys; a blocked agent is answered only on the question shown');
+
+  // 3e. sessions on this machine: the default one and each named one, with whether a server answers
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hb-sessions-'));
+  for (const name of ['work', 'stopped', '.hidden', 'bad name']) fs.mkdirSync(path.join(cfgDir, 'sessions', name), { recursive: true });
+  fs.writeFileSync(path.join(cfgDir, 'sessions', 'not-a-folder'), '');
+  fs.writeFileSync(path.join(cfgDir, 'sessions', 'stopped', 'herdr.sock'), ''); // left behind by a crash
+  if (process.platform !== 'win32') fs.symlinkSync(sock, path.join(cfgDir, 'sessions', 'work', 'herdr.sock'));
+  const listed = await listSessions(cfgDir);
+  assert.deepStrictEqual(
+    listed.map((s) => [s.name, s.running]),
+    process.platform === 'win32' ? [[undefined, false], ['stopped', false], ['work', false]] : [[undefined, false], ['work', true], ['stopped', false]],
+    'running sessions first; a socket file nobody listens on is not running; odd names skipped',
+  );
+  assert.strictEqual(listed[0].socket, path.join(cfgDir, 'herdr.sock'));
+  fs.rmSync(cfgDir, { recursive: true, force: true });
+  console.log('✓ sessions: default and named, running or not');
 
   // 4. subscription: ack is swallowed, events delivered, close reported
   const events: any[] = [];

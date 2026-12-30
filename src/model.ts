@@ -12,6 +12,11 @@ export interface Pane {
   tabId: string;
   workspaceId: string;
   terminalId: string;
+  /**
+   * The pane's number in its space: its Herdr tab's position ("1", "2", …), with a letter for the other panes
+   * of a split tab ("2b"). Only from the snapshot, so every window and editor shows the same one.
+   */
+  number: string;
   label: string;
   cwd?: string;
   isAgent: boolean;
@@ -92,6 +97,7 @@ function toPane(p: PaneInfo | undefined, a: AgentInfo | undefined, focusedPaneId
     workspaceId: r.workspace_id,
     tabId: r.tab_id,
     terminalId: r.terminal_id,
+    number: '',
     cwd: str(r.foreground_cwd, r.cwd),
     isAgent,
     agentKind,
@@ -100,7 +106,7 @@ function toPane(p: PaneInfo | undefined, a: AgentInfo | undefined, focusedPaneId
     title,
     terminalTitle: str(r.terminal_title_stripped, r.terminal_title),
     tokens: tokensOf(p?.tokens, a?.tokens),
-    session: str(r.agent_session?.value),
+    session: str(a?.agent_session?.value, p?.agent_session?.value),
     label:
       str(a?.display_agent, p?.display_agent, a?.name, p?.label, title, r.terminal_title_stripped, agentKind) ??
       r.pane_id,
@@ -111,12 +117,19 @@ function toPane(p: PaneInfo | undefined, a: AgentInfo | undefined, focusedPaneId
 
 const URGENCY: Record<AgentStatus, number> = { blocked: 0, done: 1, working: 2, idle: 3, unknown: 4 };
 
-/** The panes to attach when switching to a space: agents most urgent first, then shells in tab order. */
-export function attachOrder(space: Space, withShells: boolean): Pane[] {
+/**
+ * The panes to attach when switching to a space: agents most urgent first, then shells in tab order.
+ * `inTabOrder` (numbered tabs): everything in Herdr's tab order instead, so the tabs read 1, 2, 3.
+ */
+export function attachOrder(space: Space, withShells: boolean, inTabOrder = false): Pane[] {
+  if (inTabOrder) return space.tabs.flatMap((t) => t.panes.filter((p) => p.isAgent || withShells));
   const agents = [...space.agents].sort((a, b) => URGENCY[a.status ?? 'unknown'] - URGENCY[b.status ?? 'unknown']);
   const shells = withShells ? space.tabs.flatMap((t) => t.panes.filter((p) => !p.isAgent)) : [];
   return [...agents, ...shells];
 }
+
+/** The agent to show first in a space: the one that most needs you. */
+export const mostUrgent = (space: Space): Pane | undefined => attachOrder(space, false)[0];
 
 /** Normalizes the `result` of a `session.snapshot` request. */
 export function normalize(res: SessionSnapshotResult): Model {
@@ -172,6 +185,7 @@ export function normalize(res: SessionSnapshotResult): Model {
     sp.tabs.push(t);
   }
   for (const sp of spaces.values()) {
+    sp.tabs.forEach((t, i) => t.panes.forEach((p, j) => (p.number = `${i + 1}${j ? String.fromCharCode(97 + Math.min(j, 25)) : ''}`)));
     const all = sp.tabs.flatMap((t) => t.panes);
     sp.agents = all.filter((p) => p.isAgent);
     sp.status = rollup(sp.agents.map((a) => a.status));

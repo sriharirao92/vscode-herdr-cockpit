@@ -1,6 +1,7 @@
 // Minimal Herdr socket API client. No vscode imports, so it can be tested standalone.
 // Protocol: newline-delimited JSON over a Unix socket or Windows named pipe. One request per line,
 // responses echo the request id. events.subscribe keeps the connection open.
+import * as fs from 'fs';
 import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
@@ -20,16 +21,66 @@ function expandHome(p: string): string {
   return p.startsWith('~') ? path.join(os.homedir(), p.slice(1)) : p;
 }
 
+/** Herdr's config folder: where the default session's socket and each named session's folder are. */
+export function herdrConfigDir(): string {
+  const configHome = process.platform === 'win32'
+    ? process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming')
+    : process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+  return path.join(configHome, 'herdr');
+}
+
 /** Mirrors Herdr's resolution order: HERDR_SOCKET_PATH, HERDR_SESSION, default. */
 export function resolveSocketPath(override?: string, session?: string): string {
   if (override) return expandHome(override);
   if (process.env.HERDR_SOCKET_PATH) return process.env.HERDR_SOCKET_PATH;
-  const configHome = process.platform === 'win32'
-    ? process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming')
-    : process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
-  const base = path.join(configHome, 'herdr');
+  const base = herdrConfigDir();
   const s = session || process.env.HERDR_SESSION;
   return s ? path.join(base, 'sessions', s, 'herdr.sock') : path.join(base, 'herdr.sock');
+}
+
+/** A Herdr session on this machine: the default one (no name) or a named one. */
+export interface SessionEntry {
+  name?: string;
+  socket: string;
+  /** A server answered on its socket just now. */
+  running: boolean;
+}
+
+/** Something is listening on the socket (a server that crashed leaves its socket file behind). */
+export function socketAnswers(socket: string, timeoutMs = 400): Promise<boolean> {
+  return new Promise((resolve) => {
+    const c = net.createConnection(transportPath(socket));
+    const done = (ok: boolean) => {
+      clearTimeout(timer);
+      c.destroy();
+      resolve(ok);
+    };
+    const timer = setTimeout(() => done(false), timeoutMs);
+    c.once('connect', () => done(true));
+    c.once('error', () => done(false));
+  });
+}
+
+/**
+ * The sessions Herdr has on this machine: the default one, then each folder under `sessions/` (a session keeps
+ * its folder while it's stopped), running ones first. Names that couldn't be a session's are skipped.
+ */
+export async function listSessions(base = herdrConfigDir()): Promise<SessionEntry[]> {
+  let names: string[] = [];
+  try {
+    names = fs
+      .readdirSync(path.join(base, 'sessions'), { withFileTypes: true })
+      .filter((d) => d.isDirectory() && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(d.name))
+      .map((d) => d.name)
+      .sort();
+  } catch {
+    // no named sessions
+  }
+  const entries = [{ name: undefined as string | undefined, socket: path.join(base, 'herdr.sock') }, ...names.map((name) => ({ name, socket: path.join(base, 'sessions', name, 'herdr.sock') }))];
+  const all = await Promise.all(entries.map(async (e) => ({ ...e, running: await socketAnswers(e.socket) })));
+  // The default session always shows; a named one only if it runs or has kept its state.
+  const named = all.slice(1).filter((e) => e.running || fs.existsSync(path.dirname(e.socket)));
+  return [all[0], ...named.filter((e) => e.running), ...named.filter((e) => !e.running)];
 }
 
 /** Windows Herdr names its pipe after the full logical socket path. CLI commands still use that path. */

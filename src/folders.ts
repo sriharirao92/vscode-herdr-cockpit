@@ -29,7 +29,8 @@ function update(start: number, del: number, ...add: { uri: vscode.Uri; name?: st
     () =>
       new Promise<boolean>((resolve) => {
         const sub = vscode.workspace.onDidChangeWorkspaceFolders(() => done(true));
-        const timer = setTimeout(() => done(false), 4000);
+        // A busy editor (a window that just opened) can take several seconds to report the change.
+        const timer = setTimeout(() => done(false), 10_000);
         const done = (ok: boolean) => {
           sub.dispose();
           clearTimeout(timer);
@@ -49,6 +50,13 @@ export type MountResult = 'mounted' | 'already' | 'no-window' | 'no-cwd' | 'fail
  * pin=true mounts it alongside them.
  */
 export async function mountSpace(space: Space, pin: boolean): Promise<MountResult> {
+  const r = await mount(space, pin);
+  // No change event in time isn't a refusal: when the folder is there after all, carry on (the tabs still open).
+  if (r === 'failed' && isMounted(space)) return 'mounted';
+  return r;
+}
+
+async function mount(space: Space, pin: boolean): Promise<MountResult> {
   if (!space.cwd) return 'no-cwd';
   const folders = vscode.workspace.workspaceFolders ?? [];
   if (folders.length === 0) return 'no-window';

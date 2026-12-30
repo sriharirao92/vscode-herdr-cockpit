@@ -5,9 +5,14 @@
 import type { HerdrClient } from './herdrClient';
 import type {
   AgentInfo,
+  AgentPromptParams,
+  AgentSendKeysParams,
   AgentStartedResult,
   PaneInfo,
   PaneInfoResult,
+  PaneReadParams,
+  PaneReadResponse,
+  PaneSendTextParams,
   PaneSplitParams,
   TabCreatedResult,
   TabCreateParams,
@@ -135,6 +140,31 @@ export class HerdrActions {
         await sleep(250);
       }
     }
+  }
+
+  /**
+   * Type a prompt into an agent and submit it. `target` is a pane id (or an agent's name). Herdr only sends
+   * while an agent is the pane's foreground program: `agent_not_found` for a shell, `agent_not_ready` while the
+   * agent is starting or gone.
+   */
+  promptAgent(target: string, text: string) {
+    return this.client.request('agent.prompt', { target, text } satisfies AgentPromptParams, 15_000);
+  }
+
+  /** Type text into a pane as it is, without Enter: a file reference left in an agent's input box for you to finish. */
+  typeText(paneId: string, text: string) {
+    return this.client.request('pane.send_text', { pane_id: paneId, text } satisfies PaneSendTextParams);
+  }
+
+  /** Press keys in an agent: "1", "y", "Enter", "Escape", "Tab", "Up", "Down" (`invalid_key` for anything else). */
+  sendKeys(target: string, keys: string[]) {
+    return this.client.request('agent.send_keys', { target, keys } satisfies AgentSendKeysParams);
+  }
+
+  /** The bottom of a pane's screen as Herdr's agent detection reads it, as lines. */
+  async readScreen(paneId: string, lines = 60): Promise<string[]> {
+    const r = await this.client.request<PaneReadResponse>('pane.read', { pane_id: paneId, source: 'detection', lines } satisfies PaneReadParams);
+    return r.read.text.split('\n');
   }
 
   renameSpace(workspaceId: string, label: string) {

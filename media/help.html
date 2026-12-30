@@ -11,7 +11,7 @@
   <nav class="toc">
     <a href="#start">Getting started</a><a href="#top-bar">Header</a><a href="#usage">Usage</a><a href="#needs-you">Needs you</a><a href="#spaces">Spaces</a><a href="#git">Git line</a>
     <a href="#create">Create, rename, close</a><a href="#agents">Agents &amp; colors</a><a href="#shells">Shells</a><a href="#terminals">Terminal tabs</a>
-    <a href="#actions">Actions</a><a href="#elsewhere">Status bar &amp; alerts</a><a href="#follow">Follow mode</a><a href="#plugin">Herdr plugin</a><a href="#offline">When Herdr isn't running</a>
+    <a href="#actions">Actions</a><a href="#talk">Talk to agents</a><a href="#tasks">Tasks</a><a href="#elsewhere">Status bar &amp; alerts</a><a href="#follow">Follow mode</a><a href="#plugin">Herdr plugin</a><a href="#offline">When Herdr isn't running</a>
     <a href="#keys">Keyboard</a><a href="#settings">Settings</a><a href="#privacy">Privacy &amp; safety</a><a href="#trouble">Troubleshooting</a>
   </nav>
 </header>
@@ -42,8 +42,11 @@
     <tr><td><span class="codicon codicon-question"></span> Help</td><td>Opens this page.</td></tr>
     <tr><td><span class="codicon codicon-ellipsis"></span> → <b>Start Herdr</b></td><td>Only while Herdr isn't running: starts it in the background. See <a href="#offline">When Herdr isn't running</a>.</td></tr>
     <tr><td><span class="codicon codicon-ellipsis"></span> → <b>Follow Herdr Focus</b></td><td>On/off (checked when on). When you switch spaces in Herdr itself, this window switches too. See <a href="#follow">Follow mode</a>.</td></tr>
+    <tr><td><span class="codicon codicon-ellipsis"></span> → <b>New Task…</b></td><td>A new git worktree, an agent in it and its first prompt, in one go. See <a href="#tasks">Tasks</a>.</td></tr>
+    <tr><td><span class="codicon codicon-ellipsis"></span> → <b>Go to Agent or Shell…</b></td><td>A list of every agent and shell in every space, to jump to one by number, name or what it's working on. See <a href="#keys">Keyboard</a>.</td></tr>
     <tr><td><span class="codicon codicon-ellipsis"></span> → <b>Open Herdr TUI</b></td><td>Opens Herdr's own full-screen interface in an editor tab (also starts the Herdr server if it isn't running).</td></tr>
     <tr><td><span class="codicon codicon-ellipsis"></span> → <b>Set Up Cockpit Window</b></td><td>Opens a dedicated VS Code window for Herdr. See <a href="#follow">the Cockpit window</a>.</td></tr>
+    <tr><td><span class="codicon codicon-ellipsis"></span> → <b>Choose Herdr Session…</b></td><td>Lists Herdr's sessions on this machine (the default one and each named one, running or not) and connects to the one you pick. It applies to every window of this editor.</td></tr>
     <tr><td><span class="codicon codicon-ellipsis"></span> → <b>Refresh</b></td><td>Re-reads everything from Herdr now. Rarely needed: the view updates by itself.</td></tr>
     <tr><td><span class="codicon codicon-ellipsis"></span> → <b>Settings</b></td><td>Opens this extension's settings (listed <a href="#settings">below</a>).</td></tr>
     <tr><td><span class="codicon codicon-ellipsis"></span> → <b>Show Raw Session Snapshot</b></td><td>Everything Herdr reports, as JSON. For troubleshooting.</td></tr>
@@ -62,7 +65,7 @@
   <table>
     <tr><th>Toolbar</th><th>What it does</th></tr>
     <tr><td>Counters</td><td>Your agents by status across all spaces. Click <b>blocked</b> or <b>done</b> to jump straight to the agent that
-      needs you (blocked first). With no agents running it reads "<i>N</i> spaces · <i>N</i> agents".</td></tr>
+      needs you (blocked first); click again for the next one. With no agents running it reads "<i>N</i> spaces · <i>N</i> agents".</td></tr>
     <tr><td><span class="codicon codicon-terminal"></span> Shells</td><td>Shows or hides plain shell panes in every space (highlighted = shown).</td></tr>
   </table>
   <p>Further down, <b>Usage</b> and <b>Spaces</b> are section headings: click <b>Usage</b> to fold it, and use the
@@ -125,14 +128,24 @@
   <p>Appears at the top only when an agent is <b>blocked</b> (waiting for your answer) or <b>done</b> (finished, waiting for
     you to look). Each card says which space it's in and shows the end of the agent's screen: the question it's asking, or
     the wrap-up of what it did. Click the card to open that agent.</p>
+  <ul>
+    <li><b>Answer from here.</b> When a blocked agent's screen ends in a numbered question, its answers appear as buttons.
+      A click presses that number in the agent, and nothing else. Just before pressing, Herdr Cockpit checks that the
+      agent is still blocked and still showing the same question; if it has moved on, nothing is pressed and you're asked
+      to open its tab. Other kinds of prompt (a <code>y/n</code>, a text question) are answered in the tab.
+      Setting: <code>herdr.answerFromSidebar</code>.</li>
+    <li><b>Reply from here.</b> A finished agent's card has a message box: type the next instruction and press
+      <kbd>Enter</kbd>. See <a href="#talk">Talk to agents</a>.</li>
+  </ul>
   <div class="demo attention">
     <div class="row agent st-blocked">
       <div class="avatar logo" data-logo="claude"></div>
       <div class="main">
-        <div class="line1"><span class="name">Claude</span><span class="state">Blocked <span class="t">2m</span></span></div>
+        <div class="line1"><span class="num">2</span><span class="name">Claude</span><span class="state">Blocked <span class="t">2m</span></span></div>
         <div class="where">api-service</div>
-        <div class="sub">Migrate auth middleware</div>
+        <div class="sub ask"><span class="sigil">›</span>migrate the auth middleware to the new session store</div>
         <div class="term"><div>Bash command</div><div>npm run db:migrate</div><div>Do you want to proceed?</div><div>❯ 1. Yes</div><div>2. No, and tell Claude what to do differently</div></div>
+        <div class="answers"><span class="answer"><span class="k">1</span><span class="l">Yes</span></span><span class="answer"><span class="k">2</span><span class="l">No, and tell Claude what to do differently</span></span></div>
       </div>
     </div>
   </div>
@@ -143,11 +156,12 @@
   <p>Each Herdr space is a card.</p>
   <div class="demo">
     <section class="space st-working open herdr-focused">
-      <div class="space-head"><span class="chev"><span class="codicon codicon-chevron-down"></span></span><span class="space-name">api-service</span></div>
+      <div class="space-head"><span class="chev"><span class="codicon codicon-chevron-down"></span></span><span class="space-name">api-service</span><span class="pin"><span class="codicon codicon-pinned"></span></span></div>
       <div class="space-meta">
         <span class="m branch"><span class="codicon codicon-git-branch"></span><span class="bn">feat/auth</span><span class="age">2h</span></span>
         <span class="m sync"><span class="codicon codicon-arrow-up"></span>2</span>
         <span class="m changes"><span class="g-modified"><span class="codicon codicon-circle-filled"></span>3 modified</span><span class="g-new"><span class="codicon codicon-add"></span>1 new</span><span class="review"><span class="codicon codicon-diff"></span>Review</span></span>
+        <span class="m res"><span class="codicon codicon-pulse"></span>1.8 GB · 42%</span>
       </div>
       <div class="space-body">
         <div class="row agent st-working"><div class="avatar logo" data-logo="codex"></div><div class="main"><div class="line1"><span class="name">Codex</span><span class="state"><span class="codicon codicon-sync spin"></span>Working <span class="t">4m</span></span></div><div class="sub">Add rate limiting to the login route</div></div><div class="side"><span class="icon-btn expander"><span class="codicon codicon-chevron-down"></span></span></div></div>
@@ -155,11 +169,11 @@
     </section>
     <section class="space st-idle">
       <div class="space-head"><span class="chev"><span class="codicon codicon-chevron-down"></span></span><span class="space-name">docs-site</span><span class="dots"><span class="dot st-idle"></span><span class="dot st-idle"></span></span></div>
-      <div class="space-meta"><span class="m branch"><span class="codicon codicon-git-branch"></span><span class="bn">main</span><span class="age">3d</span></span><span class="m muted"><span class="codicon codicon-check"></span>synced</span><span class="m clean"><span class="codicon codicon-pass"></span>clean</span></div>
+      <div class="space-meta"><span class="m branch"><span class="codicon codicon-git-branch"></span><span class="bn">main</span><span class="age">3d</span></span><span class="m muted"><span class="codicon codicon-check"></span>synced</span><span class="m clean"><span class="codicon codicon-pass"></span>clean</span><span class="m res"><span class="codicon codicon-pulse"></span>310 MB</span></div>
     </section>
   </div>
   <p>The bottom of the sidebar shows the versions: Herdr Cockpit's, and Herdr's while connected (for example <b>Herdr Cockpit v0.2.6 · Herdr 0.9.3</b>).</p>
-  <p><b>Order:</b> spaces with an agent working or waiting on you come first, then the most recently active ones (an agent started, finished or asked something, or you switched to the space here or in Herdr). The order is remembered across reloads. To keep Herdr's own order, set <code>herdr.spaceOrder</code> to <code>herdr</code>.</p>
+  <p><b>Order:</b> pinned spaces first, then spaces with an agent working or waiting on you, then the most recently active ones (an agent started, finished or asked something, or you switched to the space here or in Herdr). The order is remembered across reloads. To keep Herdr's own order, set <code>herdr.spaceOrder</code> to <code>herdr</code>.</p>
   <dl>
     <dt>Click the space name</dt>
     <dd>Expands it and collapses the other cards, then switches to it: mounts its folder in this window (Explorer, Search and Source Control follow), focuses it in
@@ -173,6 +187,10 @@
     <dd>The space that is currently focused in Herdr (for example in your terminal).</dd>
     <dt>Hover the name</dt>
     <dd>Shows the space's folder.</dd>
+    <dt><span class="codicon codicon-pinned"></span> Pinned to the top</dt>
+    <dd>Right-click a space and choose <b>Pin Space to Top</b> to keep it at the top of the list whatever the other spaces are doing; several pinned spaces stay in the order you pinned them. <b>Unpin Space from Top</b> in the same menu lets it go. Pins are kept by the space's name and shared by all your editor windows.</dd>
+    <dt><span class="codicon codicon-pulse"></span> 1.8 GB · 42%</dt>
+    <dd><b>Memory and CPU</b> of everything running in the space's tabs: each agent, the tools and servers it started, and your shells. The percentage (of one processor core, as in <code>top</code>) appears from 5% up. Click it for the list <b>by tab</b>, heaviest first, with the biggest programs in each; Enter goes to that tab. Each row shows its own figure in its details and when you hover it. Measured every 10 seconds while the sidebar is open, from the system's process list; memory is resident memory, so shared parts are counted in each program. Setting: <code>herdr.showResources</code>. Not on Windows yet.</dd>
     <dt><span class="codicon codicon-add"></span> New tab</dt>
     <dd>The dashed row at the bottom of an open card. See <a href="#create">Create, rename and close</a>.</dd>
   </dl>
@@ -192,7 +210,7 @@
     <tr><td><span class="space-meta inline"><span class="g-staged"><span class="codicon codicon-circle-filled"></span>2 staged</span></span></td><td>Changes added to the index, ready to commit.</td></tr>
     <tr><td><span class="space-meta inline"><span class="g-modified"><span class="codicon codicon-circle-filled"></span>3 modified</span></span></td><td>Tracked files changed but not staged.</td></tr>
     <tr><td><span class="space-meta inline"><span class="g-new"><span class="codicon codicon-add"></span>1 new</span></span></td><td>Untracked files.</td></tr>
-    <tr><td><span class="space-meta inline"><span class="m changes"><span class="review"><span class="codicon codicon-diff"></span>Review</span></span></span></td><td>Click the change counts or <b>Review</b> to list the changed files and open side-by-side diffs (last commit ↔ working tree). Pick one file or open them all.</td></tr>
+    <tr><td><span class="space-meta inline"><span class="m changes"><span class="review"><span class="codicon codicon-diff"></span>Review</span></span></span></td><td>Click the change counts or <b>Review</b> to see what the agent changed. Agents sometimes commit their work and sometimes leave it uncommitted, so there are two sets: <b>Uncommitted changes</b> (compared with the last commit) and <b>Everything on the branch</b> (committed or not, compared with where the branch left <code>main</code> or its base). A set opens as one scrolling diff of all its files; or pick a single file. Review is also offered on a clean branch that has commits to show. While reviewing you can leave notes for the agent: see <a href="#talk">Talk to agents</a>.</td></tr>
   </table>
 </section>
 
@@ -232,17 +250,19 @@
     <div class="row agent st-working">
       <div class="avatar logo" data-logo="codex"></div>
       <div class="main">
-        <div class="line1"><span class="name">Codex</span><span class="state"><span class="codicon codicon-sync spin"></span>Working <span class="t">4m</span></span></div>
-        <div class="sub">Add rate limiting to the login route</div>
+        <div class="line1"><span class="num">1</span><span class="name">Codex</span><span class="state"><span class="codicon codicon-sync spin"></span>Working <span class="t">4m</span></span></div>
+        <div class="sub ask"><span class="sigil">›</span>add rate limiting to the login route</div>
       </div>
       <div class="side"><span class="icon-btn expander"><span class="codicon codicon-chevron-down"></span></span></div>
     </div>
     <div class="row agent st-idle herdr-focused open">
       <div class="avatar logo" data-logo="claude"></div>
       <div class="main">
-        <div class="line1"><span class="name">Claude</span><span class="state">Idle <span class="t">12m</span></span></div>
-        <div class="sub">Fix date formatting in reports</div>
+        <div class="line1"><span class="num">3</span><span class="name">Claude</span><span class="state">Idle <span class="t">12m</span></span></div>
+        <div class="sub ask"><span class="sigil">›</span>now make the report page use the same date format</div>
+        <div class="topic"><span class="codicon codicon-tag"></span>Fix date formatting in reports</div>
         <div class="headline">Dates now use the ISO format and tests pass; next, check the report page and tell me whether to commit.</div>
+        <div class="reply"><span class="reply-in">Message Claude…</span><span class="icon-btn"><span class="codicon codicon-send"></span></span></div>
         <div class="chips"><span class="chip"><span class="codicon codicon-window"></span>reviews</span><span class="chip">opus</span></div>
         <div class="cwd"><span class="codicon codicon-folder"></span>~/code/reports</div>
       </div>
@@ -253,7 +273,11 @@
     <dt>Logo</dt><dd>Which agent it is (Claude, Codex, Kiro, Cursor, Copilot, Gemini and more). Agents without a known logo show their first letter.</dd>
     <dt>Ring, corner dot and pill</dt><dd>The status, in the colors below. The dot pulses while an agent is working or blocked.</dd>
     <dt>Time in the pill</dt><dd>How long the agent has been in this status, counted from when VS Code noticed the change (it restarts when the window reloads).</dd>
-    <dt>Second line</dt><dd>The task title the agent set; without one, the gist of its latest reply (such as Claude's "recap").</dd>
+    <dt>Number</dt><dd>The pane's place in its space: 1, 2, 3 in Herdr's tab order (2b for a second pane of a split tab). Its terminal tab carries the same number, so with three Claudes open you can tell which tab is which row. Numbers follow the order, so they shift when a tab before them closes. Setting: <code>herdr.numberTabs</code>.</dd>
+    <dt>Second line <span class="sub ask inline"><span class="sigil">›</span></span></dt><dd><b>What you last asked it</b>, so the line follows the work as it moves on. Herdr Cockpit reads it from the agent's own session log on this machine (Claude Code and Codex). A one-word reply such as "yes" doesn't replace the request it answers. For other agents, or with <code>herdr.agentDescription</code> set to <b>agentTitle</b>, it's the title the agent set for the session (which usually stays on its first topic); without either, the gist of its latest reply.</dd>
+    <dt><span class="codicon codicon-tag"></span> line (in the details)</dt><dd>The agent's own title for the session, when the second line shows your latest request instead.</dd>
+    <dt>Message box (in the details)</dt><dd>Type and press <kbd>Enter</kbd> to send that agent a prompt without leaving what you're doing. Not shown while the agent is blocked. Setting: <code>herdr.replyFromSidebar</code>.</dd>
+    <dt><span class="codicon codicon-pulse"></span> chip (in the details)</dt><dd>Memory and CPU of the agent and everything it started (see <a href="#spaces">Spaces</a>); hover it for the biggest programs.</dd>
     <dt><span class="codicon codicon-chevron-down"></span> Details</dt><dd>Shows the rest: the full summary of the latest reply (or, for a blocked or done agent, the end of its screen), chips for the Herdr tab, model and other metadata, and the working folder. Click again (or press <kbd>←</kbd>) to hide. Each row remembers its choice.</dd>
     <dt>Small blue dot after the name</dt><dd>The pane that is focused in Herdr.</dd>
     <dt>Click the row</dt><dd>Opens the agent in a terminal tab (or brings its tab forward).</dd>
@@ -301,12 +325,15 @@
 <section id="terminals">
   <h2>Terminal tabs</h2>
   <ul>
-    <li>Click any agent or shell row to open it in a VS Code terminal tab. The tab has the <b>same name</b> as the row and the agent's logo as its icon. Clicking again brings the existing tab forward.</li>
+    <li>Click any agent or shell row to open it in a VS Code terminal tab. Clicking again brings the existing tab forward.</li>
+    <li><b>Tab titles</b> read <b>3 Claude · add retries to the uploader</b>: the row's number, its name, and a few words of what the agent was last asked, updated as you give it new prompts (settings <code>herdr.numberTabs</code>, <code>herdr.describeTabs</code>).</li>
+    <li><b>Tab icons</b> are the agent's logo. Start an agent in a shell tab (type <code>claude</code>) and the tab gets its logo as soon as Herdr sees the agent; when the agent exits it goes back to a terminal icon. The editor can't change a tab's icon, so the tab is replaced by a new one in the same place; a tab that's in the background is replaced when you next look at it, and tabs in the bottom panel keep the icon they opened with.</li>
     <li>Agents open with <b>takeover</b>: your keystrokes go to the agent from this tab.</li>
     <li><b>One client controls a pane at a time.</b> When another one takes it (a Cockpit window in another editor, or <code>herdr attach</code> in a terminal), the tab keeps showing the pane live but read-only, with a yellow note on its bottom row saying who has it, for example <b>Kiro is using this pane · type here to take it back</b>. The first key you press takes control back; that key isn't sent, so it can't answer an agent's question by accident. Selecting and copying still work while it's read-only. A notification says which panes were taken, with <b>Take Back</b> (setting <code>herdr.notifyOnTakeover</code>). Clicking the pane or its space in the sidebar takes it back too.</li>
     <li><b>Selecting and copying text</b> works like the Herdr TUI: drag to select, double-click a word, triple-click a line. The text is copied when you let go: a green <b>Copied to clipboard</b> note flashes at the bottom of the tab, and the status bar says how many characters. Keep dragging past the top or bottom of the tab and it scrolls the pane's scrollback for you, selecting as it goes (faster the longer you hold). The mouse wheel scrolls the scrollback too.</li>
-    <li><b>Deleting selected text</b>: select part of the line you're typing (a shell command, or the input of Claude Code or Codex) and press Backspace or Delete. The tab moves the cursor to the end of the selection and erases it, like an editor. Typing replaces the selection the same way. It works on one line at a time; elsewhere Backspace does what it always does.</li>
-    <li><b>Option+click</b> (Alt+click) on the line you're typing moves the cursor there. <b>Shift+click</b> extends a selection (macOS).</li>
+    <li><b>The screen holds still while you select.</b> From the moment you press the mouse button until you let go, the tab stops drawing new output, so an agent that keeps printing can't move the text away from under the pointer; what you see is what gets copied. The output it held back appears when you let go (or after four seconds without moving). A selection you've already made moves along with its text when more is printed, and disappears when its text does.</li>
+    <li><b>Deleting selected text</b>: select part of what you're typing (a shell command, or the prompt of Claude Code or Codex) and press Backspace or Delete. The tab moves the cursor to the end of the selection and erases it, like an editor. Typing replaces the selection the same way. This also works in a <b>prompt that runs over several lines</b>, on any of its lines and across them: there the tab walks the cursor to the selection with the arrow keys and checks where it really ended up before deleting anything, which takes about half a second; if it can't be sure (a note says so), nothing is deleted. Outside what you're typing, Backspace does what it always does.</li>
+    <li><b>Option+click</b> (Alt+click) anywhere in what you're typing moves the cursor there, on other lines of a long prompt too. <b>Shift+click</b> extends a selection (macOS).</li>
     <li><b>Find (⌘F / Ctrl+F)</b> searches the pane's <b>whole history</b> in Herdr, not just the screen. A bar on the top row shows the count (<b>3 of 57</b>); every match on screen is highlighted and the current one stands out. <b>Enter</b> or <b>↑</b> goes to the older match, <b>↓</b> to the newer one (also <b>⌘G</b> / <b>⇧⌘G</b>, F3 / Shift+F3); each jump scrolls Herdr so the match is in the middle. <b>Tab</b> lists every matching line: type to filter, move through it to preview, Enter to stay. <b>Esc</b> closes the bar and leaves the view where it is; typing returns to the bottom. Lower-case queries ignore case, a capital makes it exact, and <code>/…/</code> is a regular expression.</li>
     <li><b>Scrolling the history from the keyboard</b>: Shift+PageUp / Shift+PageDown, and ⌘Home / ⌘End (Ctrl+Home / Ctrl+End) for the top and the bottom.</li>
     <li><b>Open Terminal Output in Editor</b> (right-click in the tab, or the Command Palette) opens the pane's whole history as a document, to search and select with the editor.</li>
@@ -318,7 +345,7 @@
     <li>The terminal <b>+</b> creates a new tab in the current Herdr space, and <b>Split Terminal</b> on a Herdr tab splits that pane in Herdr (in the editor area; in the bottom panel a split makes a new Herdr tab). A pane you close in Herdr closes its tab here.</li>
     <li><b>Renaming</b> a tab (right-click → Rename) renames the shell's pane in Herdr, or the agent (agent names become lowercase, like <code>reviewer-bot</code>). A pane renamed in Herdr renames its tab here within a few seconds.</li>
     <li>In the Cockpit window, tabs show only their name. Elsewhere VS Code adds the folder name after it; to hide that in every window, set <code>terminal.integrated.tabs.description</code> to <code>${task}</code> in your user settings.</li>
-    <li>Clicking a space opens all its panes as tabs, in order: agents (most urgent first), then shells.</li>
+    <li>Clicking a space opens all its panes as tabs in the order of their numbers, with the most urgent agent in front. (With <code>herdr.numberTabs</code> off: agents first, most urgent first, then shells.)</li>
     <li>Switching spaces closes the previous space's tabs (setting <code>herdr.closeTerminalsOnSwitch</code>). Tabs open in the editor area, the editor area split into agents (left) and shells (right), or the bottom panel (<code>herdr.terminalLocation</code>).</li>
   </ul>
 </section>
@@ -327,19 +354,58 @@
   <h2>More actions (right-click)</h2>
   <table>
     <tr><th>On</th><th>Actions</th></tr>
-    <tr><td>Space</td><td><b>New Tab…</b> · <b>Switch to Space</b> · <b>Mount Space Alongside (Pin)</b>: add its folder without removing the current one · <b>Unmount Space</b>: remove its folder from this window · <b>Review Agent Changes</b> · <b>Rename…</b> · <b>Close in Herdr…</b> · <b>Show Raw Herdr Record</b></td></tr>
-    <tr><td>Agent</td><td><b>Attach Terminal</b> · <b>Review Agent Changes</b> · <b>Rename…</b> · <b>Close in Herdr…</b> · <b>Show Raw Herdr Record</b></td></tr>
+    <tr><td>Space</td><td><b>New Tab…</b> · <b>New Task…</b> · <b>Switch to Space…</b> · <b>Pin Space to Top</b> / <b>Unpin Space from Top</b> · <b>Mount Space Alongside</b>: add its folder without removing the current one · <b>Unmount Space</b>: remove its folder from this window · <b>Review Agent Changes</b> · <b>Show Memory and CPU by Tab</b> · <b>Finish Task…</b> · <b>Rename…</b> · <b>Close in Herdr…</b> · <b>Show Raw Herdr Record</b></td></tr>
+    <tr><td>Agent</td><td><b>Attach Terminal</b> · <b>Message Agent…</b> · <b>Review Agent Changes</b> · <b>Rename…</b> · <b>Close in Herdr…</b> · <b>Show Raw Herdr Record</b></td></tr>
     <tr><td>Shell</td><td><b>Attach Terminal</b> · <b>Rename…</b> · <b>Close in Herdr…</b> · <b>Show Raw Herdr Record</b></td></tr>
   </table>
   <p class="note">"Show Raw Herdr Record" opens everything Herdr reports about the item as JSON, useful when something looks wrong.</p>
 </section>
 
+<section id="talk">
+  <h2>Talk to agents</h2>
+  <p>Without switching to the agent's tab:</p>
+  <dl>
+    <dt>Send to Agent… (right-click in an editor or on a file in the Explorer, or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd>)</dt>
+    <dd>Sends the file, or the lines you selected, with what you type: the agent receives
+      <code>src/upload.ts:10-24: why is this slow?</code>. If one agent is working in that file's folder it goes to that one;
+      otherwise you pick from a list showing each agent's number, space, status and what it was last asked. Lines you
+      haven't saved yet are sent along. Leave the message empty to only put the reference in the agent's input box and
+      go to its tab to finish there.</dd>
+    <dt>Ask an agent to fix (the lightbulb on an error or warning)</dt>
+    <dd>The same, with the problem's message filled in for you to edit. Setting: <code>herdr.quickFixSendToAgent</code>.</dd>
+    <dt>The message box on an agent's row</dt>
+    <dd>Expand the row (or use the "Needs you" card of a finished agent), type, <kbd>Enter</kbd>.</dd>
+    <dt>Notes on a review</dt>
+    <dd>After <b>Review</b>, the changed files take notes: hover a line number, click the <span class="codicon codicon-add"></span>,
+      write what should change, <b>Add Note</b>. Add as many as you like, in any of the changed files. <b>Send Notes to Agent</b>
+      (the <span class="codicon codicon-send"></span> on a note, the <span class="codicon codicon-comment"></span> counter in the status bar, or
+      <b>Add and Send to Agent</b>) sends them as one message, in file and line order, and clears them. Notes live in
+      this window only until you send or discard them.</dd>
+  </dl>
+  <p class="note">A message is typed into the agent by Herdr and submitted, exactly as if you had typed it in its tab. Herdr
+    won't type into an agent that is blocked on a question (answer it first), and neither will Herdr Cockpit.</p>
+</section>
+
+<section id="tasks">
+  <h2>Tasks</h2>
+  <dl>
+    <dt>New Task… (<span class="codicon codicon-ellipsis"></span> menu, right-click a space, or the Command Palette)</dt>
+    <dd>Say what the agent should do, accept or edit the suggested branch name, pick the agent. Herdr creates a git
+      worktree on that branch as a new space, the agent starts in it and gets your task as its first prompt, and the window
+      switches there. If the agent opens on a question of its own (trusting the new folder, signing in), the task is held
+      back: answer the agent, then click <b>Send Task Now</b>. Setting: <code>herdr.taskBranchPrefix</code> (for example <code>feat/</code>).</dd>
+    <dt>Finish Task… (right-click a space)</dt>
+    <dd>Pushes the space's branch to its remote, after asking (and after warning about uncommitted changes, which a push
+      doesn't include). Then it offers the page that opens a pull request (GitHub remotes) and deleting the worktree.</dd>
+  </dl>
+</section>
+
 <section id="elsewhere">
   <h2>Status bar, badge and alerts</h2>
   <ul>
-    <li><b>Status bar</b> (bottom left): <span class="codicon codicon-hubot"></span> agent count, then working <span class="codicon codicon-sync"></span>, blocked <span class="codicon codicon-warning"></span> and done <span class="codicon codicon-pass-filled"></span> counts. It turns yellow when something is blocked. Click it to jump to the agent that needs you. <span class="codicon codicon-debug-disconnect"></span> <b>Herdr</b> means Herdr isn't connected: click it for Start Herdr, Open Herdr TUI, Retry and Copy Diagnostics.</li>
+    <li><b>Status bar</b> (bottom left): <span class="codicon codicon-hubot"></span> agent count, then working <span class="codicon codicon-sync"></span>, blocked <span class="codicon codicon-warning"></span> and done <span class="codicon codicon-pass-filled"></span> counts. It turns yellow when something is blocked. Click it (or press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>A</kbd>) to jump to the agent that needs you. <span class="codicon codicon-debug-disconnect"></span> <b>Herdr</b> means Herdr isn't connected: click it for Start Herdr, Open Herdr TUI, Retry and Copy Diagnostics.</li>
     <li><b>Badge</b> on the sidebar icon: how many agents are blocked or done.</li>
-    <li><b>Notifications</b> when an agent becomes blocked or done, with <b>Attach</b> and (when done) <b>Review changes</b> buttons.</li>
+    <li><b>Notifications</b> when an agent becomes blocked or done, with <b>Attach</b> and (when done) <b>Review changes</b> buttons. With several editor windows open, one of them shows it: the window you're in, else the Cockpit window.</li>
   </ul>
 </section>
 
@@ -412,7 +478,20 @@
     <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Move between spaces, agents and shells</td></tr>
     <tr><td><kbd>Enter</kbd> / <kbd>Space</kbd></td><td>Same as clicking (switch space, open terminal, toggle group)</td></tr>
     <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>On a space: collapse / expand. On an agent or shell: hide / show its details.</td></tr>
+    <tr><td><kbd>Enter</kbd> in a message box</td><td>Sends the message to that agent. <kbd>Esc</kbd> goes back to the row.</td></tr>
   </table>
+  <p>Anywhere in the window, including while a Herdr terminal tab has the keyboard:</p>
+  <table>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd> … <kbd>9</kbd></td><td>Go to that tab of the current space, by the number shown on its row and tab.</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>G</kbd></td><td><b>Go to Agent or Shell…</b>: every agent and shell in every space. Type a number, a name, a space, or words from what the agent was asked.</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>A</kbd></td><td>The next agent that needs you (blocked first, then done, longest-waiting first); press again for the one after.</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd></td><td>Message an agent: <b>Send to Agent…</b> with the file or selection you're on; from a terminal tab, a plain message to an agent you pick.</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>]</kbd> / <kbd>[</kbd></td><td>The next / previous space, in the sidebar's order. Keep pressing to go on through the list.</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>S</kbd></td><td><b>Switch to Space…</b>: pick a space from a list (type to filter).</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>T</kbd></td><td><b>New Tab…</b> in the space you're in: choose a shell or an agent.</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>N</kbd></td><td><b>New Space…</b>: a folder, or a new git worktree.</td></tr>
+  </table>
+  <p class="note">These don't work while an ordinary (non-Herdr) terminal has the keyboard: the editor sends extension shortcuts to the shell there. Change any of them under <b>Keyboard Shortcuts</b> (search for "Herdr Cockpit").</p>
 </section>
 
 <section id="settings">
@@ -427,6 +506,12 @@
     <li>Everything shown comes from your Herdr server and from files on this machine. Shell output, agent screens and usage
       numbers never leave your computer. The only network request is Codex's own usage check, which Codex makes with its own login.</li>
     <li>Herdr Cockpit never reads the agents' logins or tokens. Claude's plan limits come only from the status line you opt into.</li>
+    <li>To say what an agent is working on, Herdr Cockpit reads <b>the last prompt you typed</b> from that agent's own session log
+      (<code>~/.claude/projects</code> for Claude Code, <code>~/.codex/sessions</code> for Codex), for agents running in Herdr only.
+      It's shown in the sidebar and tab titles and kept in memory, nowhere else. To turn this off, set
+      <code>herdr.agentDescription</code> to <b>agentTitle</b>.</li>
+    <li>Messages, answers and notes you send go to the agent through Herdr, on this machine. <b>Finish Task</b> pushes with
+      the editor's own Git support, after asking; the pull request page opens in your browser only when you click it.</li>
     <li>The git line runs only in trusted VS Code windows (<b>Workspace Trust</b> is the safety boundary, as for VS Code's own
       git support). On top of that, every git call switches off the commands a repository can define for itself that are
       known to run during a status check (fsmonitor, file filters, signature checks, hooks, fetching), and skips the folder
