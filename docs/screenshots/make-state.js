@@ -54,11 +54,33 @@ function toHtml(bytes, cols, rows) {
     { id: 'codex', name: 'Codex', plan: 'Plus', live: true, windows: [{ label: '5h', usedPercent: 63, resetsAt: now + 1.3 * H }, { label: '7d', usedPercent: 27, resetsAt: now + 98 * H }] },
     { id: 'kiro', name: 'Kiro', windows: [{ label: 'mo', usedPercent: 18, resetsAt: now + 23 * 24 * H }], credits: { today: 6.1, month: 182.4, limit: 1000 } },
   ];
+  const paneById = (id) => model.spaces.flatMap((s) => s.tabs.flatMap((t) => t.panes)).find((x) => x.id === id);
+  // What each agent was last asked. The extension reads this from the agent's session log; the demo agents have
+  // none, so these repeat the prompts on their (made-up) screens.
+  const asked = {
+    claude: 'Add rate limiting to the login route and cover it with tests',
+    codex: 'Migrate the session store to Redis',
+    kiro: 'Fix the broken links in the docs navigation',
+  };
+  // Made-up memory and CPU: the demo's stand-in agents use almost none.
+  const MB = 1048576;
+  const load = { claude: [1240, 38, 7, 'claude'], codex: [640, 12, 4, 'codex'], kiro: [410, 2, 3, 'kiro-cli'] };
+  const resources = (id) => {
+    const [mb, cpu, n, name] = load[paneById(id)?.agentKind] ?? [18, 0, 1, 'zsh'];
+    const top = n > 1 ? [{ name, memory: mb * 0.7 * MB, cpu, count: 1 }, { name: 'node', memory: mb * 0.3 * MB, cpu: 0, count: n - 1 }] : [{ name, memory: mb * MB, cpu, count: 1 }];
+    return { memory: mb * MB, cpu, processes: n, top };
+  };
   const state = buildViewState({
     model,
     showShells: true,
+    numbered: true,
+    pinned: ['api-service'],
+    resources,
+    note: (id) => asked[paneById(id)?.agentKind],
+    replies: true,
+    answers: true,
     since: (id) => {
-      const p = model.spaces.flatMap((s) => s.tabs.flatMap((t) => t.panes)).find((x) => x.id === id);
+      const p = paneById(id);
       return p?.agentKind && since[p.agentKind] ? now - since[p.agentKind] : undefined;
     },
     git,

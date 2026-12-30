@@ -1,5 +1,6 @@
 // Herdr sidebar webview. Renders the ViewState posted by src/panel.ts (shape: src/viewState.ts)
-// and sends user actions back as { type: 'cmd', command, spaceId?, paneId? }.
+// and sends user actions back as { type: 'cmd', command, spaceId?, paneId? } (a reply adds `text`; an answer to a
+// blocked agent adds `key` and `expect`, the list of choices it was picked from).
 // UI-only state (which cards and shell groups are open) lives in vscode.setState.
 // @ts-check
 (function () {
@@ -13,6 +14,16 @@
   let state;
   /** When the earliest "live output" shell stops counting as live; re-render then. */
   let liveUntil = Infinity;
+  /** Messages being typed to agents, by pane: every state update redraws the list, the text has to survive it. */
+  /** @type {Record<string, string>} */
+  const drafts = {};
+  /** Answers just pressed, by pane: its buttons stay off until the agent has moved on (or a few seconds pass). */
+  /** @type {Record<string, number>} */
+  const answered = {};
+  const ANSWER_HOLD_MS = 4000;
+  /** An input method is composing text in a reply box: redrawing would break it. */
+  let composing = false;
+  let renderWaiting = false;
 
   const STATUS = {
     blocked: { label: 'Blocked', icon: 'warning' },
@@ -93,9 +104,26 @@
   }
 
   /** Expanded-only extras: chips, then the working folder. */
+  /** "850 MB", "1.2 GB". */
+  const bytes = (/** @type {number} */ n) => {
+    const mb = n / 1048576;
+    if (mb < 1) return '<1 MB';
+    if (mb < 1000) return `${Math.round(mb)} MB`;
+    const gb = mb / 1024;
+    return `${gb < 10 ? gb.toFixed(1) : Math.round(gb)} GB`;
+  };
+  /** Memory, and CPU once it's worth a look. */
+  const load = (/** @type {{memory: number, cpu: number}} */ u, cpuWord = false) => `${bytes(u.memory)}${u.cpu >= 5 ? ` · ${Math.round(u.cpu)}%${cpuWord ? ' CPU' : ''}` : ''}`;
+  /** What a pane's programs use, for a tooltip. */
+  const usageTip = (/** @type {any} */ u) =>
+    `Memory ${bytes(u.memory)} · CPU ${Math.round(u.cpu)}% of one core · ${u.processes} process${u.processes === 1 ? '' : 'es'}\n${u.top
+      .map((/** @type {any} */ t) => `  ${t.name}${t.count > 1 ? ` ×${t.count}` : ''}: ${bytes(t.memory)}${t.cpu >= 1 ? `, ${Math.round(t.cpu)}%` : ''}`)
+      .join('\n')}`;
+
   function extras(/** @type {any} */ p, /** @type {string[]} */ more = []) {
     const chips = [
       ...more,
+      p.usage ? `<span class="chip res" title="${esc(`What runs in this tab uses:\n${usageTip(p.usage)}`)}">${icon('pulse')}${esc(load(p.usage, true))}</span>` : '',
       p.tab ? `<span class="chip">${icon('window')}${esc(p.tab)}</span>` : '',
       ...p.chips.map((/** @type {string} */ c) => `<span class="chip">${esc(c)}</span>`),
     ].join('');
@@ -103,7 +131,9 @@
   }
 
   const lines = (/** @type {string[]} */ ls) => (ls.length ? `<div class="term">${ls.map((l) => `<div>${esc(l)}</div>`).join('')}</div>` : '');
-  const hint = (/** @type {any} */ p) => `${p.attached ? 'Click to show its terminal tab' : 'Click to open it in a terminal tab'}`;
+  /** The pane's number: the same one is on its terminal tab. */
+  const num = (/** @type {any} */ p) => (p.number ? `<span class="num" title="Tab ${esc(p.number)} of this space: its terminal tab carries the same number">${esc(p.number)}</span>` : '');
+  const hint = (/** @type {any} */ p) => `${p.attached ? 'Click to show its terminal tab' : 'Click to open it in a terminal tab'}${p.usage ? `\n${usageTip(p.usage)}` : ''}`;
 
   /**
    * Two lines by default (name + status, then one line of context); the chevron reveals the rest.
@@ -116,16 +146,37 @@
     const open = !!opts.attention || !!ui.expanded[p.id];
     // Blocked/done agents show their screen; others the gist of their last reply. Never both.
     const story = p.preview.length ? lines(p.preview) : p.headline && p.headline !== p.detail ? `<div class="headline">${esc(p.headline)}</div>` : '';
+    // What it was last asked follows the work; the agent's own title stays on the session's first topic.
+    const ask = p.prompt ? `<div class="sub ask" title="${esc(`Last asked: ${p.prompt}`)}"><span class="sigil">›</span>${esc(p.prompt)}</div>` : '';
+    const topic = p.prompt && p.detail && p.detail !== p.prompt ? `<div class="topic" title="The agent's own title for this session">${icon('tag')}${esc(p.detail)}</div>` : '';
+    // Blocked on a numbered question: its answers as buttons. Otherwise a box to message it.
+    const held = Date.now() - (answered[p.id] || 0) < ANSWER_HOLD_MS;
+    const answers =
+      open && p.choices && p.choices.length
+        ? `<div class="answers" role="group" aria-label="${esc(`Answer ${p.name}`)}">${p.choices
+            .map(
+              (/** @type {{key: string, label: string}} */ c) =>
+                `<button class="answer" data-act="answer" data-choice="${esc(c.key)}"${held ? ' disabled' : ''} title="${esc(`Press ${c.key} in ${p.name}: ${c.label}`)}"><span class="k">${esc(c.key)}</span><span class="l">${esc(c.label)}</span></button>`,
+            )
+            .join('')}</div>`
+        : '';
+    const where = opts.attention ? 'a' : 's';
+    const reply =
+      open && p.reply
+        ? `<div class="reply" data-act="none"><input class="reply-in" type="text" data-draft="${esc(p.id)}" data-box="${where}:${esc(p.id)}" value="${esc(drafts[p.id] || '')}"
+             placeholder="${esc(`Message ${p.name}…`)}" aria-label="${esc(`Message ${p.name}`)}" title="Enter sends it to the agent" spellcheck="false">
+           <button class="icon-btn reply-send" data-act="reply" title="Send (Enter)" aria-label="Send">${icon('send')}</button></div>`
+        : '';
     const body = open
-      ? `${p.detail ? `<div class="sub">${esc(p.detail)}</div>` : ''}${story}${extras(p, p.agentKind && p.agentKind.toLowerCase() !== p.name.toLowerCase() ? [`<span class="chip">${icon('hubot')}${esc(p.agentKind)}</span>`] : [])}`
-      : p.detail || p.headline ? `<div class="sub">${esc(p.detail || p.headline)}</div>` : '';
+      ? `${ask || (p.detail ? `<div class="sub">${esc(p.detail)}</div>` : '')}${topic}${story}${answers}${reply}${extras(p, p.agentKind && p.agentKind.toLowerCase() !== p.name.toLowerCase() ? [`<span class="chip">${icon('hubot')}${esc(p.agentKind)}</span>`] : [])}`
+      : ask || (p.detail || p.headline ? `<div class="sub">${esc(p.detail || p.headline)}</div>` : '');
     return `<div class="row agent st-${s}${p.focused ? ' herdr-focused' : ''}${open ? ' open' : ''}" tabindex="0" data-nav data-act="attach"
         data-space="${esc(p.spaceId)}" data-pane="${esc(p.id)}" data-key="pane:${esc(p.id)}"
         data-vscode-context="${ctx({ webviewSection: 'agent', spaceId: p.spaceId, paneId: p.id })}"
-        title="${esc(`${p.name} · ${p.id}\n${hint(p)}`)}">
+        title="${esc(`${p.number ? `${p.number} ` : ''}${p.name} · ${p.id}\n${hint(p)}`)}">
       <div class="avatar${logo ? ' logo' : ''}">${logo || initial}</div>
       <div class="main">
-        <div class="line1"><span class="name">${esc(p.name)}</span>${statePill(p)}</div>
+        <div class="line1">${num(p)}<span class="name">${esc(p.name)}</span>${statePill(p)}</div>
         ${opts.attention ? `<div class="where">${esc(opts.attention)}</div>` : ''}
         ${body}
       </div>
@@ -157,10 +208,10 @@
     return `<div class="row shell sh-${st}${p.focused ? ' herdr-focused' : ''}${open ? ' open' : ''}" tabindex="0" data-nav data-act="attach"
         data-space="${esc(p.spaceId)}" data-pane="${esc(p.id)}" data-key="pane:${esc(p.id)}"
         data-vscode-context="${ctx({ webviewSection: 'shell', spaceId: p.spaceId, paneId: p.id })}"
-        title="${esc(`${p.name} · ${p.id}\n${hint(p)}`)}">
+        title="${esc(`${p.number ? `${p.number} ` : ''}${p.name} · ${p.id}\n${hint(p)}`)}">
       <div class="avatar">${icon('terminal')}</div>
       <div class="main">
-        <div class="line1"><span class="name">${esc(p.name)}</span><span class="state">${pill}${changed}</span></div>
+        <div class="line1">${num(p)}<span class="name">${esc(p.name)}</span><span class="state">${pill}${changed}</span></div>
         ${body}
       </div>
       <div class="side">${expander(open)}</div>
@@ -200,21 +251,30 @@
           ? `<span class="m sync" title="${esc(`${g.ahead ? `${n(g.ahead, 'commit')} to push` : ''}${g.ahead && g.behind ? ', ' : ''}${g.behind ? `${n(g.behind, 'commit')} to pull` : ''} (${g.upstream})`)}">${
               g.ahead ? `${icon('arrow-up')}${g.ahead}` : ''}${g.behind ? `${icon('arrow-down')}${g.behind}` : ''}</span>`
           : `<span class="m muted" title="${esc(`Up to date with ${g.upstream}`)}">${icon('check')}synced</span>`;
-    if (!g.changes) return branch + sync + `<span class="m clean" title="No uncommitted changes">${icon('pass')}clean</span>`;
+    // Nothing uncommitted, but an agent may have committed its work: commits not pushed, or a branch that was never pushed.
+    const branchWork = !g.detached && (!g.upstream || g.ahead)
+      ? `<button class="m changes" data-act="review" title="Review what's on this branch (its commits since it left the base branch)"><span class="review solo">${icon('diff')}Review</span></button>`
+      : '';
+    if (!g.changes) return branch + sync + `<span class="m clean" title="No uncommitted changes">${icon('pass')}clean</span>` + branchWork;
     const parts = [
       g.conflicts ? `<span class="g-conflict">${icon('warning')}${n(g.conflicts, 'conflict')}</span>` : '',
       g.staged ? `<span class="g-staged">${icon('circle-filled')}${g.staged} staged</span>` : '',
       g.modified ? `<span class="g-modified">${icon('circle-filled')}${g.modified} modified</span>` : '',
       g.untracked ? `<span class="g-new">${icon('add')}${g.untracked} new</span>` : '',
     ].join('');
-    return `${branch}${sync}<button class="m changes" data-act="review" title="Review uncommitted changes (HEAD ↔ working tree)">${parts}<span class="review">${icon('diff')}Review</span></button>`;
+    return `${branch}${sync}<button class="m changes" data-act="review" title="Review changes: what's uncommitted, or everything on this branch">${parts}<span class="review">${icon('diff')}Review</span></button>`;
   }
 
   function spaceCard(/** @type {any} */ sp) {
     const attention = sp.counts.blocked + sp.counts.done > 0;
     const open = ui.open[sp.id] ?? (sp.mounted || sp.focused || attention);
     const st = esc(sp.status || 'none');
-    const meta = gitLine(sp) + sp.tokens.map((/** @type {string} */ t) => `<span class="m">${esc(t)}</span>`).join('');
+    // What everything running in the space uses; a click lists it by tab.
+    const res = sp.usage
+      ? `<button class="m res" data-act="resources" title="${esc(`Memory${sp.usage.cpu >= 5 ? ' and CPU' : ''} used by what runs in this space's ${sp.usage.panes} tab${sp.usage.panes === 1 ? '' : 's'}\nCPU now: ${Math.round(sp.usage.cpu)}% of one core\nClick for the list by tab`)}">${icon('pulse')}${esc(load(sp.usage))}</button>`
+      : '';
+    const meta = gitLine(sp) + sp.tokens.map((/** @type {string} */ t) => `<span class="m">${esc(t)}</span>`).join('') + res;
+    const pin = sp.pinned ? `<span class="pin" title="Pinned to the top (right-click the space to unpin)">${icon('pinned')}</span>` : '';
     const dots = sp.agents.map((/** @type {any} */ a) => `<span class="dot st-${esc(a.status)}" title="${esc(a.name)}: ${esc(a.status)}"></span>`).join('');
     const body = sp.agents.length || sp.shells.length
       ? sp.agents.map((/** @type {any} */ a) => agentRow(a)).join('') + shellGroup(sp)
@@ -222,10 +282,10 @@
     const add = `<button class="add-row" data-act="newTab" data-nav data-key="new:${esc(sp.id)}" title="New tab in ${esc(sp.label)}: a shell or an agent">${icon('add')}New tab</button>`;
     return `<section class="space st-${st}${open ? ' open' : ''}${sp.focused ? ' herdr-focused' : ''}" data-space="${esc(sp.id)}">
       <div class="space-head" tabindex="0" data-nav data-act="switch" data-space="${esc(sp.id)}" data-key="space:${esc(sp.id)}"
-          data-vscode-context="${ctx({ webviewSection: sp.mounted ? 'space-mounted' : 'space', spaceId: sp.id })}"
+          data-vscode-context="${ctx({ webviewSection: sp.mounted ? 'space-mounted' : 'space', spaceId: sp.id, herdrPinned: !!sp.pinned })}"
           aria-expanded="${open}" title="${esc(`${sp.label}${sp.path ? `\n${sp.path}` : ''}\nClick to switch to this space`)}">
         <span class="chev" data-act="toggleSpace" title="${open ? 'Collapse' : 'Expand'}">${icon('chevron-down')}</span>
-        <span class="space-name">${esc(sp.label)}</span>
+        <span class="space-name">${esc(sp.label)}</span>${pin}
         <span class="dots">${dots}</span>
       </div>
       <div class="space-meta">${meta}</div>
@@ -389,8 +449,13 @@
 
   function render() {
     if (!state) return;
+    if (composing) return void (renderWaiting = true);
     liveUntil = Infinity;
-    const focusKey = /** @type {HTMLElement|null} */ (document.activeElement)?.closest?.('[data-key]')?.getAttribute('data-key');
+    const active = /** @type {HTMLElement|null} */ (document.activeElement);
+    const focusKey = active?.closest?.('[data-key]')?.getAttribute('data-key');
+    // A reply box being typed in: the same box gets the keyboard and the caret back after the redraw.
+    const typing = active?.tagName === 'INPUT' ? /** @type {HTMLInputElement} */ (active) : undefined;
+    const box = typing?.dataset.box ? { key: typing.dataset.box, start: typing.selectionStart, end: typing.selectionEnd } : undefined;
     if (!state.connected) {
       app.innerHTML = disconnected() + versions();
       return;
@@ -410,7 +475,24 @@
     // Re-rendering restarts CSS animations; offset them by wall-clock so spinners and pulses don't jump.
     const delay = `-${Date.now() % 1000}ms`;
     for (const n of /** @type {NodeListOf<HTMLElement>} */ (app.querySelectorAll('.spin, .avatar'))) n.style.animationDelay = delay;
-    if (focusKey) /** @type {HTMLElement|null} */ (app.querySelector(`[data-key="${CSS.escape(focusKey)}"]`))?.focus();
+    const again = box && /** @type {HTMLInputElement|null} */ (app.querySelector(`input[data-box="${CSS.escape(box.key)}"]`));
+    if (again) {
+      again.focus();
+      again.setSelectionRange(box.start, box.end);
+    } else if (focusKey) /** @type {HTMLElement|null} */ (app.querySelector(`[data-key="${CSS.escape(focusKey)}"]`))?.focus();
+  }
+
+  /** A pane of the current state, wherever it's listed. */
+  const paneView = (/** @type {string|undefined} */ id) =>
+    [...state.attention, ...state.spaces.flatMap((/** @type {any} */ s) => [...s.agents, ...s.shells])].find((/** @type {any} */ p) => p.id === id);
+
+  /** Send what's typed in a pane's reply box. */
+  function sendReply(/** @type {string|undefined} */ paneId, /** @type {HTMLInputElement|null|undefined} */ input) {
+    const text = (input?.value ?? (paneId ? drafts[paneId] : '') ?? '').trim();
+    if (!paneId || !text) return;
+    delete drafts[paneId];
+    for (const n of /** @type {NodeListOf<HTMLInputElement>} */ (app.querySelectorAll(`input[data-draft="${CSS.escape(paneId)}"]`))) n.value = '';
+    vscode.postMessage({ type: 'cmd', command: 'reply', paneId, text });
   }
 
   const persist = () => vscode.setState(ui);
@@ -425,6 +507,18 @@
     const holder = /** @type {HTMLElement|null} */ (el.closest('[data-space]'));
     const spaceId = el.dataset.space || holder?.dataset.space;
     const paneId = el.dataset.pane || /** @type {HTMLElement|null} */ (el.closest('[data-pane]'))?.dataset.pane;
+    // A click in a reply box is for the box, not the row around it.
+    if (act === 'none') return;
+    if (act === 'reply') return sendReply(paneId, /** @type {HTMLInputElement|null} */ (el.closest('.reply')?.querySelector('input')));
+    if (act === 'answer') {
+      // The list this button came from goes along: nothing is pressed if the agent's screen has changed since.
+      const p = paneView(paneId);
+      if (!paneId || !p?.choicesKey || !el.dataset.choice) return;
+      answered[paneId] = Date.now();
+      setTimeout(render, ANSWER_HOLD_MS + 50);
+      render();
+      return void vscode.postMessage({ type: 'cmd', command: 'answer', paneId, key: el.dataset.choice, expect: p.choicesKey });
+    }
     if (act === 'toggleSpace' && spaceId) {
       const card = el.closest('.space');
       ui.open[spaceId] = !card?.classList.contains('open');
@@ -456,8 +550,33 @@
     vscode.postMessage({ type: 'cmd', command: act, spaceId, paneId });
   });
 
+  app.addEventListener('input', (e) => {
+    const el = /** @type {HTMLInputElement} */ (e.target);
+    if (el.dataset?.draft) drafts[el.dataset.draft] = el.value;
+  });
+  app.addEventListener('compositionstart', () => (composing = true));
+  app.addEventListener('compositionend', () => {
+    composing = false;
+    if (renderWaiting) {
+      renderWaiting = false;
+      // After the input event that follows: it carries the composed text.
+      setTimeout(render, 0);
+    }
+  });
+
   app.addEventListener('keydown', (e) => {
     const el = /** @type {HTMLElement} */ (e.target);
+    if (el.tagName === 'INPUT') {
+      // Typing a message: Enter sends, Escape goes back to the row; arrows and space stay in the box.
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        sendReply(el.dataset.draft, /** @type {HTMLInputElement} */ (el));
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        /** @type {HTMLElement|null} */ (el.closest('.row'))?.focus();
+      }
+      return;
+    }
     if ((e.key === 'Enter' || e.key === ' ') && el.matches('[data-nav]')) {
       e.preventDefault();
       el.click();

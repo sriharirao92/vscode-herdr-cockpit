@@ -3,8 +3,9 @@
 The images in `docs/images` are rendered from a throwaway Herdr session. Herdr's screen, the terminal tab and the
 sidebar are real: the Herdr TUI is captured from a pty, the tab is a frame from Herdr's terminal stream, and the
 sidebar is `media/panel.js` drawing the view state that `buildViewState` builds from the session. The repos, the
-agents' screens (shell panes printing canned text, marked as agents with `pane.report_agent`) and the usage
-numbers are made up. The VS Code window around them is drawn in HTML (`vscode.html`, `chrome.css`).
+agents' screens (shell panes printing canned text, marked as agents with `pane.report_agent`), what each agent was
+last asked (the extension reads that from the agent's session log; demo agents have none) and the usage numbers are
+made up. The VS Code window around them is drawn in HTML (`vscode.html`, `chrome.css`).
 
 ```bash
 docs/screenshots/render.sh

@@ -43,9 +43,17 @@ async function main() {
       return {};
     }
   };
+  // A stand-in agent for "New task": `cat` under the name of an agent kind that isn't installed here, first on
+  // the PATH of the session's panes. Never a kind that exists on this machine: that would start a real agent.
+  const fakeBin = path.join(tmp, 'bin');
+  fs.mkdirSync(fakeBin);
+  const onPath = (name: string) => (process.env.PATH ?? '').split(path.delimiter).some((d) => d && fs.existsSync(path.join(d, name)));
+  const standIn = !onPath('muse') && fs.existsSync('/bin/cat');
+  if (standIn) fs.symlinkSync('/bin/cat', path.join(fakeBin, 'muse'));
   let started = false;
   if (!status().running) {
-    spawn(bin, ['server', '--session', SESSION], { env: { ...process.env, HERDR_SESSION: SESSION, Q_TERM_DISABLED: '1' }, detached: true, stdio: 'ignore' }).unref();
+    const PATH = standIn ? `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}` : process.env.PATH;
+    spawn(bin, ['server', '--session', SESSION], { env: { ...process.env, PATH, HERDR_SESSION: SESSION, Q_TERM_DISABLED: '1' }, detached: true, stdio: 'ignore' }).unref();
     started = true;
     for (let i = 0; i < 60 && !status().running; i++) await new Promise((r) => setTimeout(r, 250));
   }
@@ -89,13 +97,17 @@ async function main() {
       vscodeExecutablePath: editor,
       extensionDevelopmentPath: root,
       extensionTestsPath: path.join(__dirname, 'suite'),
-      launchArgs: [hub, '--user-data-dir', userData, '--extensions-dir', path.join(tmp, 'x'), '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes'],
+      // No system keychain: with its temporary HOME the editor makes macOS ask about the keychain, and its main
+      // process waits for the answer (every call from the extension to the window then hangs).
+      launchArgs: [hub, '--user-data-dir', userData, '--extensions-dir', path.join(tmp, 'x'), '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', '--use-mock-keychain', '--password-store=basic'],
       extensionTestsEnv: {
         HOME: home,
         HERDR_HUB_TEST_SESSION: SESSION,
         HERDR_HUB_TEST_SPACES: spaces.join(','),
         HERDR_BIN: bin,
         HERDR_HUB_TEST_REAL_HOME: os.homedir(),
+        // Only when this run started the session's server: its panes then have the stand-in agent on their PATH.
+        ...(started && standIn ? { HERDR_HUB_TEST_FAKE_BIN: fakeBin } : {}),
       },
     });
   } catch (e) {

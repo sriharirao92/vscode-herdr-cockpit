@@ -3,6 +3,85 @@
 Herdr Cockpit (the editor extension) and its Herdr plugin (`plugin/`) are released together from this repository.
 Versions up to 0.1.2 were published as **Herdr Hub** (`sriharirao.herdr-hub`).
 
+## 0.3.3 (2026-12-30)
+
+The agent workflow release: tell your agents apart, talk to them without leaving your file, review what they changed whether they committed it or not, and take a task from a prompt to a pull request. On a Mac, `Ctrl+Alt` is Control+Option; every shortcut also works while a Herdr terminal tab has the keyboard. The **?** at the top of the sidebar opens the guide with all of this.
+
+### Telling agents apart
+
+- **Numbers on rows and tabs.** Every agent and shell has its place in the space (1, 2, 3 in Herdr's tab order; 2b for the second pane of a split), on its sidebar row and at the start of its terminal tab. **`Ctrl+Alt+1`…`9`** goes to that tab. Tabs open in that order. Setting: `herdr.numberTabs`.
+- **Descriptions that follow the work.** The line under an agent is now what you last asked it, read from the agent's own session log on this machine (Claude Code and Codex), instead of the title it set when it started. A reply like "yes" doesn't replace the request it answers. The agent's own title moves to the row's details (the chevron). Other agents keep the line they had (their title, or the last thing they said). Setting: `herdr.agentDescription` (`agentTitle` restores the old line and stops reading the logs).
+- **The topic in the tab title.** Tabs read `3 Claude · add retries to the uploader` and update as you give new prompts. Setting: `herdr.describeTabs`.
+- **Agent logos on tabs right away.** Type `claude` (or any agent) in a shell tab and the tab gets its logo as soon as Herdr detects the agent; it goes back to a terminal icon when the agent exits. The editor can't change a tab's icon, so the tab is replaced in place: a background tab when you next look at it; tabs in the bottom panel keep the icon they opened with.
+- **Go to Agent or Shell…** (`Ctrl+Alt+G`, or the sidebar's **⋯** menu): every agent and shell in every space in one list. Type a number, a name, a space, or words from what the agent was asked.
+
+### Talking to agents
+
+- **Send to Agent…** Right-click in an editor or on a file in the Explorer, or press **`Ctrl+Alt+M`**. Type a question and the agent receives the file, or the lines you selected, with it: `src/upload.ts:10-24: why is this slow?`. The one agent working in that folder gets it; otherwise you pick from a list. Leave the message empty to only put the reference in the agent's input and finish there.
+- **Ask an agent to fix.** The lightbulb on an error or warning offers it, with the problem's message filled in for you to edit. Setting: `herdr.quickFixSendToAgent`.
+- **A message box on agent rows.** Open a row with its chevron (or use a finished agent's card under **Needs you**), type, press Enter. Or right-click an agent → **Message Agent…**. Setting: `herdr.replyFromSidebar`.
+- **Answer a blocked agent from the sidebar.** When its screen ends in a numbered question, the answers appear as buttons on its **Needs you** card. A click presses that number only if the agent is still blocked on that same question; if it has moved on, nothing is pressed. Setting: `herdr.answerFromSidebar`.
+- **Review notes.** In a review, hover a line number of a changed file, click the **+**, write what should change and choose **Add Note**. **Send Notes to Agent** (on a note, or the notes counter in the status bar) sends all of them as one message, in file and line order.
+
+Herdr types a message into the agent and submits it, as if you had typed it in its tab. Neither Herdr nor Herdr Cockpit types into an agent that is blocked on a question.
+
+### Review
+
+- **Review shows committed work too.** Click **Review** on a space's git line (or right-click a space or agent → **Review Agent Changes**) and choose **Uncommitted changes** or **Everything on the branch** since it left its base, committed or not. Review used to go empty as soon as an agent committed.
+- **A set opens as one scrolling diff** of all its files, with no limit on their number (it was one tab per file, and no "open all" above 20).
+
+### Tasks
+
+- **New Task…** (sidebar **⋯** menu, or right-click a space): say what the agent should do, accept or edit the suggested branch name, pick the agent. You get a git worktree on that branch as a new space, the agent started in it, and your task as its first prompt. If the agent opens on a question of its own (trusting the folder, signing in), the task waits: answer the agent, then click **Send Task Now**. Setting: `herdr.taskBranchPrefix` (for example `feat/`).
+- **Finish Task…** (right-click a space): pushes the space's branch after asking, warning first about uncommitted changes. Then it offers the pull request page (GitHub remotes) and deleting the worktree.
+
+### Spaces
+
+- **Pin a space to the top.** Right-click a space → **Pin Space to Top**. It stays first whatever the other spaces are doing, with a pin mark on its header; several pinned spaces keep the order you pinned them in. **Unpin Space from Top** is in the same menu.
+- **Memory and CPU.** Each space's line ends with what everything running in its tabs uses, for example `1.9 GB · 50%`: the agents, the tools and servers they started, your shells. Click it (or right-click a space → **Show Memory and CPU by Tab**) for the list by tab, heaviest first, with the biggest programs in each; Enter goes to that tab. A row's details and tooltip show its own figure. Read from the system's process list every 10 seconds while the sidebar is open; memory is resident memory, CPU is percent of one core. macOS and Linux. Setting: `herdr.showResources`.
+- **Switch spaces from the keyboard.** **`Ctrl+Alt+]`** / **`Ctrl+Alt+[`** go to the next / previous space in the sidebar's order; **`Ctrl+Alt+S`** opens the list of spaces.
+- **Create from the keyboard.** **`Ctrl+Alt+T`** opens **New Tab…** for the space you're in, with the choice of a shell or an agent. **`Ctrl+Alt+N`** opens **New Space…** (a folder or a git worktree).
+- **Choose Herdr Session…** (sidebar **⋯** menu): lists Herdr's default and named sessions on this machine and connects to the one you pick.
+- "Mount Space Alongside (Pin)" in a space's right-click menu is now **Mount Space Alongside**, to keep it apart from pinning.
+
+### All new shortcuts
+
+| Key | Does |
+|---|---|
+| `Ctrl+Alt+1` … `9` | Go to that tab of the current space |
+| `Ctrl+Alt+G` | Go to Agent or Shell… |
+| `Ctrl+Alt+A` | The next agent that needs you (blocked first, then done); press again for the one after |
+| `Ctrl+Alt+M` | Send to Agent…; from a terminal tab, a message to an agent you pick |
+| `Ctrl+Alt+]` / `Ctrl+Alt+[` | Next / previous space |
+| `Ctrl+Alt+S` | Switch to Space… |
+| `Ctrl+Alt+T` | New Tab… in the current space |
+| `Ctrl+Alt+N` | New Space… |
+
+Change them under **Keyboard Shortcuts** (search for "Herdr Cockpit").
+
+### Selecting text in terminal tabs
+
+- **The screen holds still while you select.** From pressing the mouse button to letting go, the tab stops drawing new output. An agent that kept printing used to scroll the text away mid-drag, so the selection ended on other text. What was held back appears when you let go. A finished selection now moves with its text when more is printed.
+- **Selections after an emoji are no longer one character off.** The tab measured ✅ or 🚀 as one cell where the editor draws two, which shifted everything after them on the line (agents that print them, such as Kiro, showed it most). It now measures like the editor.
+- **Backspace / Delete on a selection works in a prompt that runs over several lines** (Claude Code, Codex, a long shell command): select on any of its lines, or across them, and press Backspace or Delete, or type to replace it. It used to work only on the line the cursor was on, so in a long prompt it deleted one character and you had to hold Backspace. The tab moves the cursor to the selection and checks where it is before deleting, which takes about half a second; if it can't be sure, it deletes nothing and says so.
+- **Option+click** (Alt+click) moves the cursor to any line of what you're typing.
+
+### Fixes
+
+- With several editor windows open, an agent's "blocked" / "done" notification shows in one of them instead of all.
+- The status bar's jump and the sidebar's counters cycle through the agents that need you; they used to land on the same one every time.
+- The confirmation for closing an agent no longer says that closing the tab only detaches (it has closed the pane since 0.0.35).
+- A tab renamed before it finished opening keeps the name.
+- Switching to a space in a window that is still starting up no longer stops with "refused to mount" and no tabs.
+
+### Good to know
+
+- Descriptions from your latest prompt are for Claude Code and Codex (Codex's hasn't been tried with a live Codex agent yet). Nothing is read from other agents' logs.
+- Answer buttons appear for clean numbered questions only; a `[y/n]` prompt is answered in the agent's tab.
+- Memory and CPU aren't available on Windows.
+- The pull request page is offered for GitHub remotes.
+- New settings: `herdr.numberTabs`, `herdr.describeTabs`, `herdr.agentDescription`, `herdr.replyFromSidebar`, `herdr.answerFromSidebar`, `herdr.quickFixSendToAgent`, `herdr.taskBranchPrefix`, `herdr.showResources`. All are on by default except the branch prefix, which is empty.
+
 ## 0.2.7 (2026-12-28)
 
 - **New Space on a git worktree works with Herdr 0.9.5**, which refuses a request naming both the space and its folder. Thanks @rafaelferreira-provi (#9, #10).

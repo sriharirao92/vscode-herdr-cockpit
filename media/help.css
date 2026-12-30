@@ -39,6 +39,10 @@ td .state, td .space-meta.inline { display: inline-flex; }
 }
 .demo.top { position: static; border-bottom: 1px dashed var(--card-border); padding: 8px 10px; }
 .demo .row, .demo .space-head, .demo .changes { cursor: default; }
+/* the message box and answer buttons in demos are pictures of the real ones */
+.demo .reply-in { display: block; color: var(--vscode-input-placeholderForeground); }
+.demo .answer { cursor: default; }
+dt .sub.ask.inline { display: inline; font-weight: 400; }
 .demo .space { margin: 6px 4px; }
 .btn .codicon { vertical-align: -2px; margin-right: 4px; }
 .fill.w72 { width: 72%; } .fill.w18 { width: 18%; } .fill.w91 { width: 91%; }

@@ -29,6 +29,10 @@ const ROOTS = {
     'AgentRenameParams',
     'EventsSubscribeParams',
     'PaneSplitParams',
+    'AgentPromptParams',
+    'AgentSendKeysParams',
+    'PaneReadParams',
+    'PaneSendTextParams',
   ],
 };
 /** `ResponseResult` variants (discriminated by `type`) to emit as `<Pascal>Result` interfaces

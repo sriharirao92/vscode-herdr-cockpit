@@ -46,7 +46,10 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "${files[@]}" --title "Herdr Cockpit ${GITHUB_REF_NAME}" --notes-file CHANGELOG.md
+            # The release's notes are this version's section of the changelog (the whole file if it has none).
+            awk -v v="${GITHUB_REF_NAME#v}" '$1 == "##" { on = ($2 == v) } on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+            [ -s "$RUNNER_TEMP/notes.md" ] || cp CHANGELOG.md "$RUNNER_TEMP/notes.md"
+            gh release create "$GITHUB_REF_NAME" "${files[@]}" --title "Herdr Cockpit ${GITHUB_REF_NAME}" --notes-file "$RUNNER_TEMP/notes.md"
           fi
 
   # VS Code Marketplace, signed in with Microsoft Entra ID (no stored token): GitHub's OIDC token is exchanged

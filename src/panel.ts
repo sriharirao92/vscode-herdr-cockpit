@@ -8,7 +8,14 @@ export interface PanelAction {
   command: string;
   spaceId?: string;
   paneId?: string;
+  /** A message typed in a row's reply box. */
+  text?: string;
+  /** A blocked agent's choice: the key to press, and the list it was picked from. */
+  key?: string;
+  expect?: string;
 }
+
+const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
 
 export class HerdrPanel implements vscode.WebviewViewProvider, vscode.Disposable {
   static readonly viewId = 'herdr.spaces';
@@ -42,7 +49,7 @@ export class HerdrPanel implements vscode.WebviewViewProvider, vscode.Disposable
       view.webview.onDidReceiveMessage((m) => {
         if (m?.type === 'ready') this.flush(true);
         else if (m?.type === 'cmd' && typeof m.command === 'string')
-          this.onAction({ command: m.command, spaceId: m.spaceId, paneId: m.paneId });
+          this.onAction({ command: m.command, spaceId: str(m.spaceId), paneId: str(m.paneId), text: str(m.text), key: str(m.key), expect: str(m.expect) });
       }),
       view.onDidChangeVisibility(() => {
         if (view.visible) this.flush(true);

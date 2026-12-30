@@ -18,7 +18,14 @@ interface Entry {
   name?: string;
   /** terminal.name when last polled: renames only show up there (VS Code has no rename event). */
   seen?: string;
+  /** What the tab's icon stands for (TerminalLook.icon); unknown for a tab VS Code made until its pane says. */
+  icon?: string;
+  /** An agent is being started in the pane: the tab already has its icon, though the pane is a shell until then. */
+  starting?: { icon: string; until: number };
 }
+
+/** How long a tab keeps the icon of an agent that is being started in it. */
+const STARTING_MS = 90_000;
 
 /** The tab still shows the pane: open, and its stream hasn't ended. */
 const live = (e: Entry) => e.term.exitStatus === undefined && !e.pty?.ended;
@@ -26,10 +33,12 @@ const live = (e: Entry) => e.term.exitStatus === undefined && !e.pty?.ended;
 /** herdr.terminalLocation */
 export type TerminalLocationSetting = 'editor' | 'editorSplit' | 'panel';
 
-/** How a pane's terminal tab looks: same name as its row in the sidebar, agent logo as the icon. */
+/** How a pane's terminal tab looks: its number, name and topic as the title, the agent's logo as the icon. */
 export interface TerminalLook {
   name: string;
   iconPath: vscode.TerminalOptions['iconPath'];
+  /** What the icon stands for ("claude", "agent", "shell"). VS Code can't change a tab's icon: a tab whose pane now needs another one is replaced. */
+  icon: string;
 }
 
 export class AttachTerminals implements vscode.Disposable {
@@ -38,6 +47,9 @@ export class AttachTerminals implements vscode.Disposable {
   /** The editor group Herdr tabs were last opened in, to keep them together across switches. */
   private lastColumn?: vscode.ViewColumn;
   private namePoll: NodeJS.Timeout;
+  /** Tabs waiting to be replaced for a new icon, until they are the tab in front of their group. */
+  private want = new Map<string, TerminalLook>();
+  private tabsSub: vscode.Disposable;
 
   constructor(
     private location: () => TerminalLocationSetting,
@@ -55,6 +67,9 @@ export class AttachTerminals implements vscode.Disposable {
     private onUserRename: (paneId: string, name: string) => void = () => {},
   ) {
     this.namePoll = setInterval(() => this.pollNames(), 1000);
+    this.tabsSub = vscode.window.tabGroups.onDidChangeTabs(() => {
+      for (const paneId of [...this.want.keys()]) this.swap(paneId);
+    });
     this.sub = vscode.window.onDidCloseTerminal((t) => {
       for (const [k, e] of this.byPane)
         if (e.term === t) {
@@ -168,10 +183,11 @@ export class AttachTerminals implements vscode.Disposable {
     // editorSplit: agents in the first editor group, shells in the second (created when needed).
     const column = where === 'panel' ? undefined : where === 'editorSplit' ? (pane.isAgent ? vscode.ViewColumn.One : vscode.ViewColumn.Two) : this.editorColumn();
     const location = column === undefined ? vscode.TerminalLocation.Panel : { viewColumn: column, preserveFocus: !!opts.preserveFocus };
-    const { name, iconPath } = this.look(pane, opts.startingAs);
+    const { name, iconPath, icon } = this.look(pane, opts.startingAs);
     const pty = this.newPty(pane.id, { polite: opts.polite });
     const term = vscode.window.createTerminal({ name, pty, iconPath, location, isTransient: true });
-    this.byPane.set(pane.id, { term, spaceId: pane.workspaceId, pty, column, name, seen: name });
+    const starting = opts.startingAs && !pane.isAgent ? { icon, until: Date.now() + STARTING_MS } : undefined;
+    this.byPane.set(pane.id, { term, spaceId: pane.workspaceId, pty, column, name, seen: name, icon, starting });
     if (where === 'editor' && column) this.lastColumn = column;
     this.onChange();
     // An editor-area tab opens where `location` says. show() again could move it to the active group, so
@@ -184,9 +200,70 @@ export class AttachTerminals implements vscode.Disposable {
    * Track a terminal the editor created itself (the "+" button with a Herdr profile), so it counts as
    * attached, closes on space switch and is reused when you click its row.
    */
-  adopt(paneId: string, spaceId: string, term: vscode.Terminal, pty?: HerdrPty, name = term.name) {
-    this.byPane.set(paneId, { term, spaceId, pty, name, seen: term.name });
+  adopt(paneId: string, spaceId: string, term: vscode.Terminal, pty?: HerdrPty, name = term.name, startingIcon?: string) {
+    const starting = startingIcon ? { icon: startingIcon, until: Date.now() + STARTING_MS } : undefined;
+    this.byPane.set(paneId, { term, spaceId, pty, name, seen: term.name, icon: startingIcon, starting });
     if (name !== term.name) pty?.setName(name);
+    this.onChange();
+  }
+
+  /**
+   * Keep an open tab's title and icon in step with its pane: called with every snapshot. The title is renamed
+   * in place. The icon can't be, so when the pane turned into an agent (you ran `claude` in a shell tab) or
+   * back, the tab is replaced by one with the right icon, in the same spot.
+   */
+  update(paneId: string, look: TerminalLook) {
+    const e = this.byPane.get(paneId);
+    if (!e || !live(e)) return;
+    this.rename(paneId, look.name);
+    if (e.starting && (look.icon === e.starting.icon || Date.now() > e.starting.until)) e.starting = undefined;
+    if (e.starting) return;
+    if (!e.icon || e.icon === look.icon) {
+      e.icon = look.icon;
+      this.want.delete(paneId);
+      return;
+    }
+    this.want.set(paneId, look);
+    this.swap(paneId);
+  }
+
+  /** The editor tab showing this terminal, when it can be told apart (terminals in the panel have none). */
+  private editorTab(e: Entry): vscode.Tab | undefined {
+    const hits = vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) => t.input instanceof vscode.TabInputTerminal && t.label === e.term.name);
+    if (hits.length === 1) return hits[0];
+    // The same title twice (two spaces side by side, unnumbered): only the focused terminal is certain.
+    return vscode.window.activeTerminal === e.term ? hits.find((t) => t.isActive && t.group.isActive) : undefined;
+  }
+
+  /**
+   * Replace a tab by one with the icon its pane needs now. Only while it's the tab in front of its editor
+   * group: VS Code opens a new tab to the right of that one, so the new tab lands exactly where the old one was
+   * (and a tab in the background is left alone until you look at it). The pane isn't touched.
+   */
+  private swap(paneId: string) {
+    const look = this.want.get(paneId);
+    const e = this.byPane.get(paneId);
+    if (!look || !e || !live(e) || e.icon === look.icon) return void this.want.delete(paneId);
+    const tab = this.editorTab(e);
+    if (!tab?.isActive) return;
+    this.want.delete(paneId);
+    const old = e.term;
+    const column = tab.group.viewColumn;
+    e.pty?.retire(); // gives the pane up, so the new tab doesn't have to take it from this one
+    const pty = this.newPty(paneId);
+    const term = vscode.window.createTerminal({ name: look.name, pty, iconPath: look.iconPath, location: { viewColumn: column, preserveFocus: !tab.group.isActive }, isTransient: true });
+    this.byPane.set(paneId, { term, spaceId: e.spaceId, pty, column, name: look.name, seen: look.name, icon: look.icon });
+    // Close the old tab only once the new one is open beside it; before that, the new one would open elsewhere.
+    let closed = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      clearTimeout(timer);
+      old.dispose();
+    };
+    const timer = setTimeout(close, 3000);
+    void pty.opened.then(close);
+    this.deps.log(`built-in terminal ${paneId}: replaced its tab for the ${look.icon} icon`);
     this.onChange();
   }
 
@@ -219,6 +296,7 @@ export class AttachTerminals implements vscode.Disposable {
       if (pred(e, k)) {
         e.term.dispose();
         this.byPane.delete(k);
+        this.want.delete(k);
         closed = true;
       }
     }
@@ -227,6 +305,7 @@ export class AttachTerminals implements vscode.Disposable {
 
   dispose() {
     this.sub.dispose();
+    this.tabsSub.dispose();
     clearInterval(this.namePoll);
   }
 }

@@ -29,13 +29,16 @@ export interface ManageDeps {
   agentNames(): string[];
   /** Agents listed first when choosing (setting herdr.agents). */
   agents(): string[];
-  renameTerminal(paneId: string, name: string): Promise<void>;
+  /** A pane as sentences name it: "3 Claude". */
+  labelOf(pane: Pane): string;
   /** Herdr is connected, offering to start it if not. */
   ensureConnected(): Promise<boolean>;
   log(msg: string): void;
 }
 
 const err = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** Why a branch name won't do (for an input box); undefined when it's fine. */
+export const branchProblem = (v: string) => (!v.trim() ? 'Enter a branch name' : /\s|\.\.|[~^:?*[\\]|^[-/]|[/.]$|@\{/.test(v.trim()) ? 'Not a valid git branch name' : undefined);
 
 /** "Shell", "Shell with a name…", then agents with their logos. Undefined if cancelled. */
 export async function pickWhat(deps: ManageDeps, title: string): Promise<What | undefined> {
@@ -74,18 +77,19 @@ export async function pickAgent(deps: ManageDeps, title: string, skip: string[] 
  * Start an agent in a fresh pane, in the background: the tab is already open, so you watch it
  * launch. Herdr waits until the agent is ready for input.
  */
-export function startAgent(deps: ManageDeps, paneId: string, kind: string, where: string) {
+export function startAgent(deps: ManageDeps, paneId: string, kind: string, where: string): Promise<boolean> {
   const name = agentTitle(kind);
-  void vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: `Starting ${name} in ${where}…` },
-    async () => {
+  return Promise.resolve(
+    vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Starting ${name} in ${where}…` }, async () => {
       try {
         await deps.actions.startAgent(paneId, kind, agentName(kind, deps.agentNames()));
+        return true;
       } catch (e) {
         deps.log(`agent.start ${kind} in ${paneId}: ${err(e)}`);
         vscode.window.showErrorMessage(`Herdr: couldn't start ${name}: ${err(e)}`);
+        return false;
       }
-    },
+    }),
   );
 }
 
@@ -97,7 +101,7 @@ async function openCreated(deps: ManageDeps, paneId: string, what: What, where: 
     return;
   }
   await deps.attach(hit.space, hit.pane, what.kind);
-  if (what.kind) startAgent(deps, hit.pane.id, what.kind, where);
+  if (what.kind) void startAgent(deps, hit.pane.id, what.kind, where);
 }
 
 export async function newTab(deps: ManageDeps, space: Space, what?: What) {
@@ -160,7 +164,7 @@ export async function newSpace(deps: ManageDeps) {
       title: `New worktree of ${from.label}`,
       prompt: `New branch name (created from ${deps.branchOf(from.cwd)})`,
       placeHolder: 'e.g. feat/new-idea',
-      validateInput: (v) => (!v.trim() ? 'Enter a branch name' : /\s|\.\.|[~^:?*[\\]|^[-/]|[/.]$|@\{/.test(v.trim()) ? 'Not a valid git branch name' : undefined),
+      validateInput: branchProblem,
     });
     if (!branch?.trim()) return;
     label = branch.trim();
@@ -195,11 +199,10 @@ export async function rename(deps: ManageDeps, target: { space: Space; pane?: Pa
     return;
   }
   const tab = space.tabs.find((t) => t.id === pane.tabId);
-  const current = paneName(tab, pane);
   const value = await vscode.window.showInputBox({
-    title: `Rename ${current}`,
+    title: `Rename ${deps.labelOf(pane)}`,
     // Herdr agent names are identifiers (they're also CLI targets).
-    value: pane.isAgent ? (pane.raw.agent?.name ?? pane.agentKind ?? '') : current,
+    value: pane.isAgent ? (pane.raw.agent?.name ?? pane.agentKind ?? '') : paneName(tab, pane),
     prompt: pane.isAgent ? 'Agent name: lowercase letters, digits, - or _ (e.g. reviewer)' : 'Shell name (leave empty to use the tab name)',
     validateInput: (v) => (pane.isAgent && v.trim() && !AGENT_NAME.test(v.trim()) ? 'Use lowercase letters, digits, - or _, starting with a letter' : undefined),
   });
@@ -208,9 +211,8 @@ export async function rename(deps: ManageDeps, target: { space: Space; pane?: Pa
   try {
     if (pane.isAgent) await deps.actions.renameAgent(pane.id, name);
     else await deps.actions.renamePane(pane.id, name);
-    // The VS Code tab carries the same name.
-    const updated = await deps.findPane(pane.id);
-    if (updated) await deps.renameTerminal(pane.id, paneName(updated.space.tabs.find((t) => t.id === pane.tabId), updated.pane));
+    // Its terminal tab takes the new name with the snapshot this reads (Herdr sends no event for a pane rename).
+    await deps.findPane(pane.id);
   } catch (e) {
     vscode.window.showErrorMessage(`Herdr: ${err(e)}`);
   }
@@ -253,10 +255,11 @@ export async function closeInHerdr(deps: ManageDeps, target: { space: Space; pan
     return;
   }
   const tab = space.tabs.find((t) => t.id === pane.tabId);
-  const name = paneName(tab, pane);
+  const name = deps.labelOf(pane);
   const ok = await vscode.window.showWarningMessage(
     `Close "${name}" in Herdr?`,
-    { modal: true, detail: `${pane.isAgent ? 'The agent' : 'The shell and anything running in it'} will stop. Closing the VS Code tab instead only detaches.` },
+    // (Closing its terminal tab does the same, per herdr.closeTabInHerdr: only a space switch just detaches.)
+    { modal: true, detail: `${pane.isAgent ? 'The agent' : 'The shell and anything running in it'} will stop.` },
     'Close',
   );
   if (!ok) return;
